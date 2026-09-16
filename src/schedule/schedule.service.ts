@@ -2,6 +2,7 @@ import { ForbiddenException, Injectable } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/types/auth-user';
+import { CyclesService } from '../cycles/cycles.service';
 import {
   cycleDayForDate,
   formatJalali,
@@ -11,7 +12,10 @@ import {
 
 @Injectable()
 export class ScheduleService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private cyclesService: CyclesService,
+  ) {}
 
   async getDaySchedule(
     dateStr: string,
@@ -28,6 +32,15 @@ export class ScheduleService {
       }
       effectiveTeacherId = user.teacherId;
     }
+    const closed = await this.cyclesService.findExceptionForDate(date);
+    if (closed) {
+      return {
+        date: formatJalali(date),
+        dateInfo: info,
+        closed,
+        sessions: [],
+      };
+    }
     const classCycles = await this.prisma.classCycle.findMany({
       where: {
         startDate: { lte: date },
@@ -36,7 +49,7 @@ export class ScheduleService {
       },
       include: {
         class: true,
-        cycle: { include: { timeSlots: { orderBy: { order: 'asc' } } } },
+        cycle: { include: { timeSlots: { orderBy: [{ cycleDay: 'asc' }, { order: 'asc' }] } } },
         lessons: { include: { teacher: true, timeSlot: true } },
       },
     });
@@ -59,6 +72,7 @@ export class ScheduleService {
       );
       for (const lesson of classCycle.lessons) {
         if (lesson.cycleDay !== cycleDay) continue;
+        if (lesson.timeSlot.cycleDay !== cycleDay) continue;
         if (effectiveTeacherId && lesson.teacherId !== effectiveTeacherId) continue;
         sessions.push({
           lessonId: lesson.id,
@@ -73,6 +87,13 @@ export class ScheduleService {
       }
     }
     sessions.sort((a, b) => a.timeSlot.order - b.timeSlot.order);
-    return { date: formatJalali(date), dateInfo: info, sessions };
+    const cycleDays = [...new Set(sessions.map((s) => s.cycleDay))];
+    return {
+      date: formatJalali(date),
+      dateInfo: info,
+      closed: null,
+      cycleDays,
+      sessions,
+    };
   }
 }

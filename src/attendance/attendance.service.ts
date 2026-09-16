@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   Injectable,
   NotFoundException,
@@ -7,7 +8,8 @@ import { AttendanceStatus, Role } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { SmsService } from '../sms/sms.service';
 import { AuthUser } from '../common/types/auth-user';
-import { formatJalali, parseJalali } from '../common/utils/jalali';
+import { CyclesService } from '../cycles/cycles.service';
+import { cycleDayForDate, formatJalali, parseJalali } from '../common/utils/jalali';
 import { serializeStudent } from '../common/utils/serializers';
 import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
 
@@ -16,6 +18,7 @@ export class AttendanceService {
   constructor(
     private prisma: PrismaService,
     private sms: SmsService,
+    private cyclesService: CyclesService,
   ) {}
 
   async getSession(lessonId: string, dateStr: string, user: AuthUser) {
@@ -24,14 +27,19 @@ export class AttendanceService {
       include: {
         teacher: true,
         timeSlot: true,
-        classCycle: { include: { class: true } },
+        classCycle: { include: { class: true, cycle: true } },
       },
     });
     if (!lesson) throw new NotFoundException('جلسه آموزشی یافت نشد');
     this.assertTeacherAccess(user, lesson.teacherId);
     const date = parseJalali(dateStr);
+    await this.assertOpenSchoolDay(date, lesson);
     const enrollments = await this.prisma.classStudent.findMany({
-      where: { classId: lesson.classCycle.classId },
+      where: {
+        classId: lesson.classCycle.classId,
+        startDate: { lte: date },
+        endDate: { gte: date },
+      },
       include: { student: true },
       orderBy: { student: { lastName: 'asc' } },
     });
@@ -69,10 +77,12 @@ export class AttendanceService {
   async save(dto: SaveAttendanceDto, user: AuthUser) {
     const lesson = await this.prisma.lesson.findUnique({
       where: { id: dto.lessonId },
+      include: { classCycle: { include: { cycle: true } }, timeSlot: true },
     });
     if (!lesson) throw new NotFoundException('جلسه آموزشی یافت نشد');
     this.assertTeacherAccess(user, lesson.teacherId);
     const date = parseJalali(dto.date);
+    await this.assertOpenSchoolDay(date, lesson);
     const savedIds: string[] = [];
     for (const item of dto.records) {
       const record = await this.prisma.attendanceRecord.upsert({
@@ -173,6 +183,31 @@ export class AttendanceService {
       results.push({ studentId: record.studentId, ...result });
     }
     return results;
+  }
+
+  private async assertOpenSchoolDay(
+    date: Date,
+    lesson: {
+      cycleDay: number;
+      timeSlot: { cycleDay: number };
+      classCycle: { startDate: Date; startCycleDay: number; cycle: { dayCount: number } };
+    },
+  ) {
+    const closed = await this.cyclesService.findExceptionForDate(date);
+    if (closed) {
+      throw new BadRequestException(
+        `این تاریخ به دلیل «${closed.title}» تعطیل است و امکان ثبت حضور وجود ندارد`,
+      );
+    }
+    const cycleDay = cycleDayForDate(
+      lesson.classCycle.startDate,
+      lesson.classCycle.startCycleDay,
+      lesson.classCycle.cycle.dayCount,
+      date,
+    );
+    if (cycleDay !== lesson.cycleDay || lesson.timeSlot.cycleDay !== cycleDay) {
+      throw new BadRequestException('این درس در تاریخ انتخاب‌شده برگزار نمی‌شود');
+    }
   }
 
   private assertTeacherAccess(user: AuthUser, teacherId: string) {

@@ -3,15 +3,25 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
+  CreateCalendarExceptionDto,
   CreateClassCycleDto,
   CreateCycleDto,
   SetLessonsDto,
+  UpdateCalendarExceptionDto,
   UpdateClassCycleDto,
   UpdateCycleDto,
 } from './dto/cycle.dto';
 import { formatJalali, jalaliInfo, parseJalali } from '../common/utils/jalali';
+import {
+  assertClassCycleWindowFree,
+  assertValidRange,
+  assertWithinWindow,
+} from '../common/utils/date-window';
+
+const slotOrder = [{ cycleDay: 'asc' as const }, { order: 'asc' as const }];
 
 @Injectable()
 export class CyclesService {
@@ -20,7 +30,7 @@ export class CyclesService {
   findAll() {
     return this.prisma.cycle.findMany({
       include: {
-        timeSlots: { orderBy: { order: 'asc' } },
+        timeSlots: { orderBy: slotOrder },
         _count: { select: { classCycles: true } },
       },
       orderBy: { createdAt: 'desc' },
@@ -31,10 +41,10 @@ export class CyclesService {
     const cycle = await this.prisma.cycle.findUnique({
       where: { id },
       include: {
-        timeSlots: { orderBy: { order: 'asc' } },
+        timeSlots: { orderBy: slotOrder },
         classCycles: {
           include: {
-            class: true,
+            class: { include: { studyYear: true } },
             lessons: { include: { teacher: true, timeSlot: true } },
           },
         },
@@ -49,69 +59,74 @@ export class CyclesService {
         endDate: formatJalali(item.endDate),
         startDateInfo: jalaliInfo(item.startDate),
         endDateInfo: jalaliInfo(item.endDate),
+        class: {
+          ...item.class,
+          studyingYearName: item.class.studyYear.name,
+          studyYear: {
+            ...item.class.studyYear,
+            startDate: formatJalali(item.class.studyYear.startDate),
+            endDate: formatJalali(item.class.studyYear.endDate),
+          },
+        },
       })),
     };
   }
 
   create(dto: CreateCycleDto) {
+    this.assertSlots(dto.dayCount, dto.timeSlots);
     return this.prisma.cycle.create({
       data: {
         name: dto.name.trim(),
         dayCount: dto.dayCount,
         timeSlots: dto.timeSlots?.length
-          ? {
-              create: dto.timeSlots.map((slot) => ({
-                name: slot.name.trim(),
-                order: slot.order,
-                startTime: slot.startTime,
-                endTime: slot.endTime,
-              })),
-            }
+          ? { create: dto.timeSlots.map((slot) => this.slotData(slot)) }
           : undefined,
       },
-      include: { timeSlots: { orderBy: { order: 'asc' } } },
+      include: { timeSlots: { orderBy: slotOrder } },
     });
   }
 
   async update(id: string, dto: UpdateCycleDto) {
     await this.ensureCycle(id);
+    this.assertSlots(dto.dayCount, dto.timeSlots);
     return this.prisma.$transaction(async (tx) => {
       await tx.cycle.update({
         where: { id },
         data: { name: dto.name.trim(), dayCount: dto.dayCount },
       });
+      await tx.lesson.deleteMany({
+        where: { timeSlot: { cycleId: id, cycleDay: { gt: dto.dayCount } } },
+      });
+      await tx.timeSlot.deleteMany({
+        where: { cycleId: id, cycleDay: { gt: dto.dayCount } },
+      });
       if (dto.timeSlots) {
         const keepIds = dto.timeSlots.filter((s) => s.id).map((s) => s.id as string);
+        const staleLessons: Prisma.LessonWhereInput = keepIds.length
+          ? { timeSlot: { cycleId: id, id: { notIn: keepIds } } }
+          : { timeSlot: { cycleId: id } };
+        await tx.lesson.deleteMany({ where: staleLessons });
         await tx.timeSlot.deleteMany({
-          where: { cycleId: id, id: { notIn: keepIds } },
+          where: keepIds.length
+            ? { cycleId: id, id: { notIn: keepIds } }
+            : { cycleId: id },
         });
         for (const slot of dto.timeSlots) {
           if (slot.id) {
             await tx.timeSlot.update({
               where: { id: slot.id },
-              data: {
-                name: slot.name.trim(),
-                order: slot.order,
-                startTime: slot.startTime,
-                endTime: slot.endTime,
-              },
+              data: this.slotData(slot),
             });
           } else {
             await tx.timeSlot.create({
-              data: {
-                cycleId: id,
-                name: slot.name.trim(),
-                order: slot.order,
-                startTime: slot.startTime,
-                endTime: slot.endTime,
-              },
+              data: { cycleId: id, ...this.slotData(slot) },
             });
           }
         }
       }
       return tx.cycle.findUnique({
         where: { id },
-        include: { timeSlots: { orderBy: { order: 'asc' } } },
+        include: { timeSlots: { orderBy: slotOrder } },
       });
     });
   }
@@ -126,6 +141,7 @@ export class CyclesService {
     const cycle = await this.ensureCycle(dto.cycleId);
     const schoolClass = await this.prisma.schoolClass.findUnique({
       where: { id: dto.classId },
+      include: { studyYear: true },
     });
     if (!schoolClass) throw new NotFoundException('کلاس یافت نشد');
     if (dto.startCycleDay < 1 || dto.startCycleDay > cycle.dayCount) {
@@ -135,9 +151,15 @@ export class CyclesService {
     }
     const startDate = parseJalali(dto.startDate);
     const endDate = parseJalali(dto.endDate);
-    if (endDate < startDate) {
-      throw new BadRequestException('تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد');
-    }
+    assertValidRange(startDate, endDate);
+    assertWithinWindow(
+      startDate,
+      endDate,
+      schoolClass.studyYear.startDate,
+      schoolClass.studyYear.endDate,
+      'بازه سیکل باید داخل سال تحصیلی کلاس باشد',
+    );
+    await assertClassCycleWindowFree(this.prisma, dto.classId, startDate, endDate);
     const created = await this.prisma.classCycle.create({
       data: {
         classId: dto.classId,
@@ -146,7 +168,7 @@ export class CyclesService {
         endDate,
         startCycleDay: dto.startCycleDay,
       },
-      include: { class: true, cycle: { include: { timeSlots: true } } },
+      include: { class: true, cycle: { include: { timeSlots: { orderBy: slotOrder } } } },
     });
     return {
       ...created,
@@ -159,7 +181,7 @@ export class CyclesService {
   async updateClassCycle(id: string, dto: UpdateClassCycleDto) {
     const classCycle = await this.prisma.classCycle.findUnique({
       where: { id },
-      include: { cycle: true },
+      include: { cycle: true, class: { include: { studyYear: true } } },
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
     const startDate = dto.startDate ? parseJalali(dto.startDate) : classCycle.startDate;
@@ -170,9 +192,15 @@ export class CyclesService {
         `روز شروع سیکل باید بین 1 و ${classCycle.cycle.dayCount} باشد`,
       );
     }
-    if (endDate < startDate) {
-      throw new BadRequestException('تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد');
-    }
+    assertValidRange(startDate, endDate);
+    assertWithinWindow(
+      startDate,
+      endDate,
+      classCycle.class.studyYear.startDate,
+      classCycle.class.studyYear.endDate,
+      'بازه سیکل باید داخل سال تحصیلی کلاس باشد',
+    );
+    await assertClassCycleWindowFree(this.prisma, classCycle.classId, startDate, endDate, id);
     const updated = await this.prisma.classCycle.update({
       where: { id },
       data: { startDate, endDate, startCycleDay },
@@ -196,8 +224,8 @@ export class CyclesService {
     const classCycle = await this.prisma.classCycle.findUnique({
       where: { id },
       include: {
-        class: { include: { students: { include: { student: true } } } },
-        cycle: { include: { timeSlots: { orderBy: { order: 'asc' } } } },
+        class: { include: { students: { include: { student: true } }, studyYear: true } },
+        cycle: { include: { timeSlots: { orderBy: slotOrder } } },
         lessons: { include: { teacher: true, timeSlot: true } },
       },
     });
@@ -217,19 +245,21 @@ export class CyclesService {
       include: { cycle: { include: { timeSlots: true } } },
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
-    const slotIds = new Set(classCycle.cycle.timeSlots.map((s) => s.id));
+    const slots = new Map(classCycle.cycle.timeSlots.map((s) => [s.id, s]));
     for (const lesson of dto.lessons) {
       if (lesson.cycleDay < 1 || lesson.cycleDay > classCycle.cycle.dayCount) {
         throw new BadRequestException('شماره روز سیکل نامعتبر است');
       }
-      if (!slotIds.has(lesson.timeSlotId)) {
+      const slot = slots.get(lesson.timeSlotId);
+      if (!slot) {
         throw new BadRequestException('ساعت آموزشی به این سیکل تعلق ندارد');
+      }
+      if (slot.cycleDay !== lesson.cycleDay) {
+        throw new BadRequestException('این ساعت آموزشی مربوط به این روز سیکل نیست');
       }
     }
     await this.prisma.$transaction(async (tx) => {
-      const keepKeys = dto.lessons.map(
-        (l) => `${l.cycleDay}:${l.timeSlotId}`,
-      );
+      const keepKeys = dto.lessons.map((l) => `${l.cycleDay}:${l.timeSlotId}`);
       const existing = await tx.lesson.findMany({ where: { classCycleId: id } });
       const toDelete = existing.filter(
         (l) => !keepKeys.includes(`${l.cycleDay}:${l.timeSlotId}`),
@@ -263,6 +293,111 @@ export class CyclesService {
       }
     });
     return this.getClassCycle(id);
+  }
+
+  listExceptions() {
+    return this.prisma.calendarException.findMany({
+      orderBy: { startDate: 'asc' },
+    }).then((rows) => rows.map((row) => this.serializeException(row)));
+  }
+
+  async createException(dto: CreateCalendarExceptionDto) {
+    const startDate = parseJalali(dto.startDate);
+    const endDate = parseJalali(dto.endDate);
+    if (endDate < startDate) {
+      throw new BadRequestException('تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد');
+    }
+    const created = await this.prisma.calendarException.create({
+      data: {
+        title: dto.title.trim(),
+        type: dto.type,
+        startDate,
+        endDate,
+        note: dto.note?.trim() || null,
+      },
+    });
+    return this.serializeException(created);
+  }
+
+  async updateException(id: string, dto: UpdateCalendarExceptionDto) {
+    const current = await this.prisma.calendarException.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('تعطیلی یافت نشد');
+    const startDate = dto.startDate ? parseJalali(dto.startDate) : current.startDate;
+    const endDate = dto.endDate ? parseJalali(dto.endDate) : current.endDate;
+    if (endDate < startDate) {
+      throw new BadRequestException('تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد');
+    }
+    const updated = await this.prisma.calendarException.update({
+      where: { id },
+      data: {
+        title: dto.title?.trim() ?? current.title,
+        type: dto.type ?? current.type,
+        startDate,
+        endDate,
+        note: dto.note === undefined ? current.note : dto.note.trim() || null,
+      },
+    });
+    return this.serializeException(updated);
+  }
+
+  async removeException(id: string) {
+    const current = await this.prisma.calendarException.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('تعطیلی یافت نشد');
+    await this.prisma.calendarException.delete({ where: { id } });
+    return { success: true };
+  }
+
+  async findExceptionForDate(date: Date) {
+    const row = await this.prisma.calendarException.findFirst({
+      where: {
+        startDate: { lte: date },
+        endDate: { gte: date },
+      },
+      orderBy: { startDate: 'asc' },
+    });
+    return row ? this.serializeException(row) : null;
+  }
+
+  private serializeException(row: {
+    id: string;
+    title: string;
+    type: string;
+    startDate: Date;
+    endDate: Date;
+    note: string | null;
+  }) {
+    return {
+      ...row,
+      startDate: formatJalali(row.startDate),
+      endDate: formatJalali(row.endDate),
+    };
+  }
+
+  private slotData(slot: NonNullable<CreateCycleDto['timeSlots']>[number]) {
+    return {
+      cycleDay: slot.cycleDay,
+      name: slot.name.trim(),
+      order: slot.order,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
+    };
+  }
+
+  private assertSlots(dayCount: number, slots?: CreateCycleDto['timeSlots']) {
+    if (!slots) return;
+    const seen = new Set<string>();
+    for (const slot of slots) {
+      if (slot.cycleDay < 1 || slot.cycleDay > dayCount) {
+        throw new BadRequestException(
+          `روز ${slot.cycleDay} خارج از محدوده سیکل (${dayCount} روز) است`,
+        );
+      }
+      const key = `${slot.cycleDay}:${slot.order}`;
+      if (seen.has(key)) {
+        throw new BadRequestException(`ساعت تکراری در روز ${slot.cycleDay} سیکل`);
+      }
+      seen.add(key);
+    }
   }
 
   private async ensureCycle(id: string) {
