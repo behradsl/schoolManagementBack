@@ -2,12 +2,32 @@ import * as fs from 'fs';
 import * as path from 'path';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const PDFDocument = require('pdfkit');
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-const reshaper = require('arabic-persian-reshaper');
 
-function rtl(text: string) {
-  const converted = reshaper.PersianShaper.convertArabic(String(text ?? ''));
-  return converted.split('').reverse().join('');
+const BLACK = '#000000';
+const PAGE_MARGIN = 28;
+const HEADER_H = 18;
+const ROW_MIN_H = 16;
+const RTL_FEATURES = ['rlig', 'calt', 'ccmp', 'locl', 'kern', 'curs', 'mark', 'mkmk'];
+
+function findFont(file: string) {
+  const candidates = [
+    path.join(process.cwd(), 'assets', 'fonts', file),
+    path.join(__dirname, '..', '..', '..', 'assets', 'fonts', file),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
+function fa(text: string) {
+  return String(text ?? '');
+}
+
+function textOpts(extra: Record<string, unknown> = {}) {
+  return {
+    align: 'right' as const,
+    lineBreak: true,
+    features: RTL_FEATURES,
+    ...extra,
+  };
 }
 
 export function buildPersianPdf(options: {
@@ -16,60 +36,129 @@ export function buildPersianPdf(options: {
   headers: string[];
   rows: string[][];
 }): Promise<Buffer> {
-  const fontPath = path.join(
-    process.cwd(),
-    'assets',
-    'fonts',
-    'Vazirmatn-Regular.ttf',
-  );
-  const hasFont = fs.existsSync(fontPath);
+  const regular = findFont('Vazirmatn-Regular.ttf');
+  const bold = findFont('Vazirmatn-Bold.ttf') || regular;
+  if (!regular) {
+    throw new Error('فونت وزیرمتن برای خروجی PDF یافت نشد');
+  }
+
   return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', layout: 'landscape', margin: 36 });
+    const doc = new PDFDocument({
+      size: 'A4',
+      layout: 'landscape',
+      margin: PAGE_MARGIN,
+      bufferPages: true,
+      info: {
+        Title: options.title,
+        Author: 'سامانه مدیریت اطلاعات مدرسه',
+      },
+    });
     const chunks: Buffer[] = [];
-    doc.on('data', (chunk) => chunks.push(chunk as Buffer));
+    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
-    if (hasFont) {
-      doc.font(fontPath);
-    }
-    doc.fontSize(16).text(rtl(options.title), { align: 'right' });
-    if (options.subtitle) {
-      doc.moveDown(0.4);
-      doc.fontSize(10).text(rtl(options.subtitle), { align: 'right' });
-    }
-    doc.moveDown(1);
-    const startX = 36;
-    const tableWidth = 770;
+
+    doc.registerFont('Vazir', regular);
+    doc.registerFont('Vazir-Bold', bold);
+
+    const pageWidth = doc.page.width;
+    const pageHeight = doc.page.height;
+    const startX = PAGE_MARGIN;
+    const tableWidth = pageWidth - PAGE_MARGIN * 2;
     const colCount = options.headers.length;
-    const colWidth = tableWidth / colCount;
-    let y = doc.y;
-    const drawRow = (cells: string[], header = false) => {
-      if (y > 540) {
-        doc.addPage();
-        y = 36;
-      }
-      doc.save();
-      doc.rect(startX, y, tableWidth, 22).stroke('#1f3b5b');
-      if (header) {
-        doc.fillColor('#1f3b5b').rect(startX, y, tableWidth, 22).fill();
-        doc.fillColor('#ffffff');
-      } else {
-        doc.fillColor('#1a1a1a');
-      }
-      cells.forEach((cell, index) => {
-        const x = startX + (colCount - index - 1) * colWidth;
-        doc.fontSize(8).text(rtl(cell), x + 4, y + 6, {
-          width: colWidth - 8,
-          align: 'right',
-        });
-      });
-      doc.restore();
-      y += 22;
+    const weights = [1.1, 1.5, 1.2, 1.3, 1.3, 1.1, 0.9, 1.1];
+    const weightSum = weights.slice(0, colCount).reduce((a, b) => a + b, 0);
+    const colWidths = Array.from({ length: colCount }, (_, i) =>
+      (tableWidth * (weights[i] ?? 1)) / weightSum,
+    );
+    const colX = (index: number) => {
+      let x = startX;
+      for (let i = colCount - 1; i > index; i -= 1) x += colWidths[i];
+      return x;
     };
-    drawRow(options.headers, true);
+
+    const bottomLimit = pageHeight - PAGE_MARGIN - 16;
+    let y = PAGE_MARGIN;
+
+    const paintTitle = () => {
+      doc.fillColor(BLACK).strokeColor(BLACK).lineWidth(0.6);
+      doc.font('Vazir-Bold').fontSize(13);
+      doc.text(fa(options.title), startX, y, textOpts({ width: tableWidth }));
+      y = doc.y + 4;
+      if (options.subtitle) {
+        doc.font('Vazir').fontSize(8);
+        doc.text(fa(options.subtitle), startX, y, textOpts({ width: tableWidth }));
+        y = doc.y + 8;
+      }
+      doc.moveTo(startX, y).lineTo(startX + tableWidth, y).stroke();
+      y += 8;
+    };
+
+    const drawHeader = () => {
+      doc.font('Vazir-Bold').fontSize(8).fillColor(BLACK).strokeColor(BLACK).lineWidth(0.6);
+      options.headers.forEach((cell, index) => {
+        const x = colX(index);
+        doc.text(fa(cell), x + 3, y + 4, textOpts({ width: colWidths[index] - 6, lineBreak: false }));
+      });
+      doc.rect(startX, y, tableWidth, HEADER_H).stroke();
+      let gridX = startX;
+      for (let i = colCount - 1; i > 0; i -= 1) {
+        gridX += colWidths[i];
+        doc.moveTo(gridX, y).lineTo(gridX, y + HEADER_H).stroke();
+      }
+      y += HEADER_H;
+    };
+
+    const ensureSpace = (needed: number) => {
+      if (y + needed <= bottomLimit) return;
+      doc.addPage({ size: 'A4', layout: 'landscape', margin: PAGE_MARGIN });
+      y = PAGE_MARGIN;
+      paintTitle();
+      drawHeader();
+    };
+
+    paintTitle();
+    drawHeader();
+
     for (const row of options.rows) {
-      drawRow(row);
+      doc.font('Vazir').fontSize(8);
+      const heights = row.map((cell, index) =>
+        doc.heightOfString(fa(cell), {
+          width: colWidths[index] - 6,
+          align: 'right',
+          features: RTL_FEATURES,
+        }),
+      );
+      const rowH = Math.max(ROW_MIN_H, ...heights) + 6;
+      ensureSpace(rowH);
+      doc.font('Vazir').fontSize(8).fillColor(BLACK).strokeColor(BLACK).lineWidth(0.35);
+      row.forEach((cell, index) => {
+        const x = colX(index);
+        doc.text(fa(cell), x + 3, y + 3, textOpts({ width: colWidths[index] - 6 }));
+      });
+      doc.rect(startX, y, tableWidth, rowH).stroke();
+      let gridX = startX;
+      for (let i = colCount - 1; i > 0; i -= 1) {
+        gridX += colWidths[i];
+        doc.moveTo(gridX, y).lineTo(gridX, y + rowH).stroke();
+      }
+      y += rowH;
     }
+
+    const range = doc.bufferedPageRange();
+    for (let i = 0; i < range.count; i += 1) {
+      doc.switchToPage(range.start + i);
+      doc.font('Vazir').fontSize(7).fillColor(BLACK).strokeColor(BLACK).lineWidth(0.4);
+      const footerY = pageHeight - PAGE_MARGIN + 4;
+      doc.moveTo(PAGE_MARGIN, pageHeight - PAGE_MARGIN).lineTo(pageWidth - PAGE_MARGIN, pageHeight - PAGE_MARGIN).stroke();
+      doc.text(
+        fa(`صفحه ${i + 1} از ${range.count}`),
+        PAGE_MARGIN,
+        footerY,
+        textOpts({ width: tableWidth, lineBreak: false }),
+      );
+    }
+
     doc.end();
   });
 }
