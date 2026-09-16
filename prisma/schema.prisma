@@ -26,6 +26,11 @@ enum JustificationType {
   OTHER
 }
 
+enum CalendarExceptionType {
+  HOLIDAY
+  CLOSURE
+}
+
 model User {
   id        String   @id @default(uuid())
   username  String   @unique
@@ -35,6 +40,31 @@ model User {
   teacher   Teacher? @relation(fields: [teacherId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model School {
+  id         String      @id @default(uuid())
+  name       String
+  address    String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  studyYears StudyYear[]
+  classes    SchoolClass[]
+}
+
+model StudyYear {
+  id        String        @id @default(uuid())
+  schoolId  String
+  name      String
+  startDate DateTime
+  endDate   DateTime
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  school    School        @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  classes   SchoolClass[]
+
+  @@unique([schoolId, name])
+  @@index([startDate, endDate])
 }
 
 model Student {
@@ -79,28 +109,34 @@ model Teacher {
 }
 
 model SchoolClass {
-  id               String   @id @default(uuid())
-  name             String
-  fieldOfStudy     String
-  level            String
-  studyingYearName String
-  createdAt        DateTime @default(now())
-  updatedAt        DateTime @updatedAt
+  id           String   @id @default(uuid())
+  schoolId     String
+  studyYearId  String
+  name         String
+  fieldOfStudy String
+  level        String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
+  school      School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  studyYear   StudyYear      @relation(fields: [studyYearId], references: [id], onDelete: Restrict)
   students    ClassStudent[]
   classCycles ClassCycle[]
 
-  @@unique([name, studyingYearName])
+  @@unique([studyYearId, name])
 }
 
 model ClassStudent {
   classId   String
   studentId String
+  startDate DateTime
+  endDate   DateTime
   class     SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
   student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
   createdAt DateTime    @default(now())
 
   @@id([classId, studentId])
+  @@index([studentId, startDate, endDate])
 }
 
 model Cycle {
@@ -117,6 +153,7 @@ model Cycle {
 model TimeSlot {
   id        String   @id @default(uuid())
   cycleId   String
+  cycleDay  Int
   name      String
   order     Int
   startTime String
@@ -124,7 +161,21 @@ model TimeSlot {
   cycle     Cycle    @relation(fields: [cycleId], references: [id], onDelete: Cascade)
   lessons   Lesson[]
 
-  @@unique([cycleId, order])
+  @@unique([cycleId, cycleDay, order])
+  @@index([cycleId, cycleDay])
+}
+
+model CalendarException {
+  id        String                 @id @default(uuid())
+  title     String
+  type      CalendarExceptionType
+  startDate DateTime
+  endDate   DateTime
+  note      String?
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+
+  @@index([startDate, endDate])
 }
 
 model ClassCycle {
@@ -140,6 +191,8 @@ model ClassCycle {
   attendances   AttendanceRecord[]
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
+
+  @@index([classId, startDate, endDate])
 }
 
 model Lesson {
