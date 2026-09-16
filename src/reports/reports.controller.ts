@@ -1,8 +1,37 @@
 import { Controller, Get, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
+import { AttendanceStatus } from '@prisma/client';
 import { ReportsService } from './reports.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { AuthUser } from '../common/types/auth-user';
+
+const STATUSES = new Set<string>(Object.values(AttendanceStatus));
+
+function reportQuery(
+  user: AuthUser,
+  query: {
+    from?: string;
+    to?: string;
+    classId?: string;
+    teacherId?: string;
+    studentId?: string;
+    courseName?: string;
+    timeSlotName?: string;
+    status?: string;
+  },
+) {
+  return {
+    from: query.from,
+    to: query.to,
+    classId: query.classId,
+    teacherId: query.teacherId,
+    studentId: query.studentId,
+    courseName: query.courseName,
+    timeSlotName: query.timeSlotName,
+    status: query.status && STATUSES.has(query.status) ? (query.status as AttendanceStatus) : undefined,
+    user,
+  };
+}
 
 @Controller('reports')
 export class ReportsController {
@@ -11,6 +40,11 @@ export class ReportsController {
   @Get('dashboard')
   dashboard(@CurrentUser() user: AuthUser) {
     return this.reportsService.dashboard(user);
+  }
+
+  @Get('options')
+  options(@CurrentUser() user: AuthUser) {
+    return this.reportsService.reportOptions(user);
   }
 
   @Get('attendance')
@@ -22,16 +56,21 @@ export class ReportsController {
     @Query('teacherId') teacherId?: string,
     @Query('studentId') studentId?: string,
     @Query('courseName') courseName?: string,
+    @Query('timeSlotName') timeSlotName?: string,
+    @Query('status') status?: string,
   ) {
-    return this.reportsService.attendance({
-      from,
-      to,
-      classId,
-      teacherId,
-      studentId,
-      courseName,
-      user,
-    });
+    return this.reportsService.attendance(
+      reportQuery(user, {
+        from,
+        to,
+        classId,
+        teacherId,
+        studentId,
+        courseName,
+        timeSlotName,
+        status,
+      }),
+    );
   }
 
   @Get('attendance/excel')
@@ -44,23 +83,28 @@ export class ReportsController {
     @Query('teacherId') teacherId?: string,
     @Query('studentId') studentId?: string,
     @Query('courseName') courseName?: string,
+    @Query('timeSlotName') timeSlotName?: string,
+    @Query('status') status?: string,
   ) {
-    const buffer = await this.reportsService.attendanceExcel({
-      from,
-      to,
-      classId,
-      teacherId,
-      studentId,
-      courseName,
-      user,
-    });
+    const buffer = await this.reportsService.attendanceExcel(
+      reportQuery(user, {
+        from,
+        to,
+        classId,
+        teacherId,
+        studentId,
+        courseName,
+        timeSlotName,
+        status,
+      }),
+    );
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="attendance-report.xlsx"',
+      `attachment; filename="${status === 'ABSENT' ? 'absence-report.xlsx' : 'attendance-report.xlsx'}"`,
     );
     res.send(buffer);
   }
@@ -75,21 +119,27 @@ export class ReportsController {
     @Query('teacherId') teacherId?: string,
     @Query('studentId') studentId?: string,
     @Query('courseName') courseName?: string,
+    @Query('timeSlotName') timeSlotName?: string,
+    @Query('status') status?: string,
   ) {
-    const buffer = await this.reportsService.attendancePdf({
-      from,
-      to,
-      classId,
-      teacherId,
-      studentId,
-      courseName,
-      user,
-    });
+    const buffer = await this.reportsService.attendancePdf(
+      reportQuery(user, {
+        from,
+        to,
+        classId,
+        teacherId,
+        studentId,
+        courseName,
+        timeSlotName,
+        status,
+      }),
+    );
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',
-      'attachment; filename="attendance-report.pdf"',
+      `attachment; filename="${status === 'ABSENT' ? 'absence-report.pdf' : 'attendance-report.pdf'}"`,
     );
     res.send(buffer);
   }
 }
+

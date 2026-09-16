@@ -26,26 +26,72 @@ export class ReportsService {
   constructor(private prisma: PrismaService) {}
 
   async dashboard(user: AuthUser) {
-    const [students, teachers, classes, today] = await Promise.all([
+    if (user.role === Role.TEACHER) {
+      const todayAbsences = await this.prisma.attendanceRecord.count({
+        where: {
+          status: AttendanceStatus.ABSENT,
+          date: this.todayUtc(),
+          lesson: { teacherId: user.teacherId ?? '__none__' },
+        },
+      });
+      return { students: 0, teachers: 0, classes: 0, todayAbsences };
+    }
+    const [students, teachers, classes, todayAbsences] = await Promise.all([
       this.prisma.student.count(),
       this.prisma.teacher.count(),
       this.prisma.schoolClass.count(),
       this.prisma.attendanceRecord.count({
-        where: {
-          status: AttendanceStatus.ABSENT,
-          date: this.todayUtc(),
-          ...(user.role === Role.TEACHER && user.teacherId
-            ? { lesson: { teacherId: user.teacherId } }
-            : {}),
-        },
+        where: { status: AttendanceStatus.ABSENT, date: this.todayUtc() },
       }),
     ]);
-    return {
-      students,
-      teachers,
-      classes,
-      todayAbsences: today,
-    };
+    return { students, teachers, classes, todayAbsences };
+  }
+
+  async reportOptions(user: AuthUser) {
+    const teacherLesson =
+      user.role === Role.TEACHER
+        ? { teacherId: user.teacherId ?? '__none__' }
+        : undefined;
+    const [students, slots] = await Promise.all([
+      this.prisma.student.findMany({
+        where: teacherLesson
+          ? {
+              classes: {
+                some: {
+                  class: {
+                    classCycles: {
+                      some: { lessons: { some: teacherLesson } },
+                    },
+                  },
+                },
+              },
+            }
+          : {},
+        orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          nationalCode: true,
+          studentNumber: true,
+        },
+        take: 3000,
+      }),
+      this.prisma.timeSlot.findMany({
+        where: teacherLesson ? { lessons: { some: teacherLesson } } : {},
+        orderBy: [{ order: 'asc' }, { name: 'asc' }],
+        select: { name: true, startTime: true, endTime: true, order: true },
+      }),
+    ]);
+    const seen = new Set<string>();
+    const timeSlots: Array<{ name: string; startTime: string; endTime: string; order: number }> = [];
+    for (const slot of slots) {
+      const key = `${slot.name}|${slot.startTime}|${slot.endTime}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      timeSlots.push(slot);
+    }
+    return { students, timeSlots };
   }
 
   async attendance(params: {
@@ -55,6 +101,8 @@ export class ReportsService {
     teacherId?: string;
     studentId?: string;
     courseName?: string;
+    timeSlotName?: string;
+    status?: AttendanceStatus;
     user: AuthUser;
   }) {
     const where: Prisma.AttendanceRecordWhereInput = {};
@@ -64,9 +112,13 @@ export class ReportsService {
       if (params.to) where.date.lte = parseJalali(params.to);
     }
     if (params.studentId) where.studentId = params.studentId;
+    if (params.status) where.status = params.status;
     where.lesson = {};
     if (params.courseName) {
       where.lesson.courseName = { contains: params.courseName, mode: 'insensitive' };
+    }
+    if (params.timeSlotName) {
+      where.lesson.timeSlot = { name: params.timeSlotName };
     }
     if (params.user.role === Role.TEACHER) {
       where.lesson.teacherId = params.user.teacherId ?? '__none__';
@@ -85,6 +137,7 @@ export class ReportsService {
         classCycle: { include: { class: true } },
       },
       orderBy: [{ date: 'desc' }, { student: { lastName: 'asc' } }],
+      take: 2000,
     });
     const mapped = rows.map((row) => ({
       id: row.id,
@@ -146,14 +199,25 @@ export class ReportsService {
       r.statusLabel,
       r.justification?.typeLabel ?? '',
     ]);
-    return createWorkbookBuffer('گزارش حضور و غیاب', headers, rows);
+    const absence = params.status === AttendanceStatus.ABSENT;
+    return createWorkbookBuffer(
+      absence ? 'گزارش غیبت' : 'گزارش حضور و غیاب',
+      headers,
+      rows,
+    );
   }
 
   async attendancePdf(params: Parameters<ReportsService['attendance']>[0]) {
     const data = await this.attendance(params);
+    const range = [params.from, params.to].filter(Boolean).join(' تا ') || 'همه تاریخ‌ها';
+    const slot = params.timeSlotName ? ` | ساعت: ${params.timeSlotName}` : '';
+    const absence = params.status === AttendanceStatus.ABSENT;
+    const unjustified = data.rows.filter((r) => !r.justification).length;
     return buildPersianPdf({
-      title: 'گزارش حضور و غیاب دانش‌آموزان',
-      subtitle: `تعداد کل: ${data.summary.total} | حاضر: ${data.summary.present} | غایب: ${data.summary.absent} | تأخیر: ${data.summary.delay} | تعجیل: ${data.summary.rush}`,
+      title: absence ? 'گزارش غیبت دانش‌آموزان' : 'گزارش حضور و غیاب دانش‌آموزان',
+      subtitle: absence
+        ? `بازه: ${range}${slot} | غایب: ${data.summary.absent} | موجه: ${data.summary.justified} | غیرموجه: ${unjustified}`
+        : `بازه: ${range}${slot} | کل: ${data.summary.total} | حاضر: ${data.summary.present} | غایب: ${data.summary.absent} | تأخیر: ${data.summary.delay} | تعجیل: ${data.summary.rush}`,
       headers: ['تاریخ', 'دانش‌آموز', 'کلاس', 'درس', 'دبیر', 'ساعت', 'وضعیت', 'توجیه'],
       rows: data.rows.map((r) => [
         r.date ?? '',
@@ -161,7 +225,7 @@ export class ReportsService {
         r.class.name,
         r.courseName,
         `${r.teacher.firstName} ${r.teacher.lastName}`,
-        r.timeSlot.name,
+        `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`,
         r.statusLabel,
         r.justification?.typeLabel ?? '-',
       ]),
