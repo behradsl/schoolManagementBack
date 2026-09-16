@@ -11,7 +11,7 @@ export class CreateClassDto {
   level: string;
 
   @IsString()
-  studyingYearName: string;
+  studyYearId: string;
 }
 
 export class UpdateClassDto extends CreateClassDto {}
@@ -24,4 +24,12 @@ export class AddStudentDto {
   @IsOptional()
   @IsString()
   nationalCode?: string;
+
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+
+  @IsOptional()
+  @IsString()
+  endDate?: string;
 }

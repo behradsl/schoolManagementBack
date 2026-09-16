@@ -18,16 +18,19 @@ import { ClassesService } from './classes.service';
 import { AddStudentDto, CreateClassDto, UpdateClassDto } from './dto/class.dto';
 import { Roles } from '../common/decorators/roles.decorator';
 import { excelBuffer, excelMulterOptions } from '../common/utils/upload';
+import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { AuthUser } from '../common/types/auth-user';
 
 @Controller('classes')
 export class ClassesController {
   constructor(private classesService: ClassesService) {}
 
   @Get()
-  findAll(@Query('search') search?: string) {
-    return this.classesService.findAll(search);
+  findAll(@CurrentUser() user: AuthUser, @Query('search') search?: string) {
+    return this.classesService.findAll(search, user);
   }
 
+  @Roles(Role.ADMIN)
   @Get(':id')
   findOne(@Param('id') id: string) {
     return this.classesService.findOne(id);

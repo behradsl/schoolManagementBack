@@ -3,6 +3,7 @@ import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from './prisma/prisma.module';
+import { SchoolModule } from './school/school.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { StudentsModule } from './students/students.module';
@@ -39,6 +40,7 @@ import { HealthController } from './health.controller';
       throttlers: [{ name: 'default', ttl: 60_000, limit: 300 }],
     }),
     PrismaModule,
+    SchoolModule,
     AuthModule,
     UsersModule,
     StudentsModule,

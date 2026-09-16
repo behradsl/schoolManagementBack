@@ -7,6 +7,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AddStudentDto, CreateClassDto, UpdateClassDto } from './dto/class.dto';
 import { StudentsService } from '../students/students.service';
+import { SchoolService } from '../school/school.service';
 import { serializeStudent, STUDENT_FIELD_ALIASES } from '../common/utils/serializers';
 import {
   createWorkbookBuffer,
@@ -14,30 +15,51 @@ import {
   readSheetRows,
   STUDENT_EXCEL_HEADERS,
 } from '../common/utils/excel';
+import { AuthUser } from '../common/types/auth-user';
+import { formatJalali, parseJalali } from '../common/utils/jalali';
+import {
+  assertStudentClassWindowFree,
+  assertValidRange,
+  assertWithinWindow,
+} from '../common/utils/date-window';
 
 @Injectable()
 export class ClassesService {
   constructor(
     private prisma: PrismaService,
     private studentsService: StudentsService,
+    private schoolService: SchoolService,
   ) {}
 
-  async findAll(search?: string) {
-    const where: Prisma.SchoolClassWhereInput = search
-      ? {
-          OR: [
-            { name: { contains: search, mode: 'insensitive' } },
-            { fieldOfStudy: { contains: search, mode: 'insensitive' } },
-            { level: { contains: search, mode: 'insensitive' } },
-            { studyingYearName: { contains: search, mode: 'insensitive' } },
-          ],
-        }
-      : {};
-    return this.prisma.schoolClass.findMany({
+  async findAll(search: string | undefined, user: AuthUser) {
+    const where: Prisma.SchoolClassWhereInput = {
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: 'insensitive' } },
+              { fieldOfStudy: { contains: search, mode: 'insensitive' } },
+              { level: { contains: search, mode: 'insensitive' } },
+              { studyYear: { name: { contains: search, mode: 'insensitive' } } },
+            ],
+          }
+        : {}),
+      ...(user.role === 'TEACHER'
+        ? {
+            classCycles: {
+              some: { lessons: { some: { teacherId: user.teacherId ?? '__none__' } } },
+            },
+          }
+        : {}),
+    };
+    const rows = await this.prisma.schoolClass.findMany({
       where,
-      include: { _count: { select: { students: true } } },
-      orderBy: [{ studyingYearName: 'desc' }, { name: 'asc' }],
+      include: {
+        _count: { select: { students: true } },
+        studyYear: true,
+      },
+      orderBy: [{ studyYear: { startDate: 'desc' } }, { name: 'asc' }],
     });
+    return rows.map((row) => this.serializeClass(row));
   }
 
   async findOne(id: string) {
@@ -49,38 +71,58 @@ export class ClassesService {
           include: { cycle: true },
           orderBy: { startDate: 'desc' },
         },
+        studyYear: true,
         _count: { select: { students: true } },
       },
     });
     if (!schoolClass) throw new NotFoundException('کلاس یافت نشد');
     return {
-      ...schoolClass,
-      students: schoolClass.students.map((item) => serializeStudent(item.student)),
+      ...this.serializeClass(schoolClass),
+      students: schoolClass.students.map((item) => ({
+        ...serializeStudent(item.student),
+        enrollmentStart: formatJalali(item.startDate),
+        enrollmentEnd: formatJalali(item.endDate),
+      })),
+      classCycles: schoolClass.classCycles.map((item) => ({
+        ...item,
+        startDate: formatJalali(item.startDate),
+        endDate: formatJalali(item.endDate),
+      })),
     };
   }
 
   async create(dto: CreateClassDto) {
-    return this.prisma.schoolClass.create({
-      data: {
-        name: dto.name.trim(),
-        fieldOfStudy: dto.fieldOfStudy.trim(),
-        level: dto.level.trim(),
-        studyingYearName: dto.studyingYearName.trim(),
-      },
-    });
+    const school = await this.schoolService.ensureSchool();
+    const studyYear = await this.ensureStudyYear(dto.studyYearId);
+    return this.serializeClass(
+      await this.prisma.schoolClass.create({
+        data: {
+          schoolId: school.id,
+          studyYearId: studyYear.id,
+          name: dto.name.trim(),
+          fieldOfStudy: dto.fieldOfStudy.trim(),
+          level: dto.level.trim(),
+        },
+        include: { studyYear: true, _count: { select: { students: true } } },
+      }),
+    );
   }
 
   async update(id: string, dto: UpdateClassDto) {
     await this.ensureExists(id);
-    return this.prisma.schoolClass.update({
-      where: { id },
-      data: {
-        name: dto.name.trim(),
-        fieldOfStudy: dto.fieldOfStudy.trim(),
-        level: dto.level.trim(),
-        studyingYearName: dto.studyingYearName.trim(),
-      },
-    });
+    const studyYear = await this.ensureStudyYear(dto.studyYearId);
+    return this.serializeClass(
+      await this.prisma.schoolClass.update({
+        where: { id },
+        data: {
+          studyYearId: studyYear.id,
+          name: dto.name.trim(),
+          fieldOfStudy: dto.fieldOfStudy.trim(),
+          level: dto.level.trim(),
+        },
+        include: { studyYear: true, _count: { select: { students: true } } },
+      }),
+    );
   }
 
   async remove(id: string) {
@@ -90,7 +132,7 @@ export class ClassesService {
   }
 
   async addStudent(classId: string, dto: AddStudentDto) {
-    await this.ensureExists(classId);
+    const schoolClass = await this.ensureExists(classId);
     let studentId = dto.studentId;
     if (!studentId && dto.nationalCode) {
       const student = await this.prisma.student.findUnique({
@@ -102,10 +144,22 @@ export class ClassesService {
     if (!studentId) {
       throw new BadRequestException('شناسه یا کد ملی دانش‌آموز الزامی است');
     }
+    const studyYear = await this.ensureStudyYear(schoolClass.studyYearId);
+    const startDate = dto.startDate ? parseJalali(dto.startDate) : studyYear.startDate;
+    const endDate = dto.endDate ? parseJalali(dto.endDate) : studyYear.endDate;
+    assertValidRange(startDate, endDate);
+    assertWithinWindow(
+      startDate,
+      endDate,
+      studyYear.startDate,
+      studyYear.endDate,
+      'بازه عضویت باید داخل سال تحصیلی کلاس باشد',
+    );
+    await assertStudentClassWindowFree(this.prisma, studentId, startDate, endDate, classId);
     await this.prisma.classStudent.upsert({
       where: { classId_studentId: { classId, studentId } },
-      update: {},
-      create: { classId, studentId },
+      update: { startDate, endDate },
+      create: { classId, studentId, startDate, endDate },
     });
     return this.findOne(classId);
   }
@@ -123,7 +177,8 @@ export class ClassesService {
   }
 
   async importStudents(classId: string, buffer: Buffer) {
-    await this.ensureExists(classId);
+    const schoolClass = await this.ensureExists(classId);
+    const studyYear = await this.ensureStudyYear(schoolClass.studyYearId);
     const result = await this.studentsService.importExcel(buffer);
     const rows = await readSheetRows(buffer);
     const importedCodes = new Set<string>();
@@ -135,14 +190,56 @@ export class ClassesService {
       where: { nationalCode: { in: [...importedCodes] } },
       select: { id: true, nationalCode: true },
     });
-    const toEnroll = students;
-    if (toEnroll.length) {
-      await this.prisma.classStudent.createMany({
-        data: toEnroll.map((s) => ({ classId, studentId: s.id })),
-        skipDuplicates: true,
+    let enrolled = 0;
+    for (const student of students) {
+      await assertStudentClassWindowFree(
+        this.prisma,
+        student.id,
+        studyYear.startDate,
+        studyYear.endDate,
+        classId,
+      );
+      await this.prisma.classStudent.upsert({
+        where: { classId_studentId: { classId, studentId: student.id } },
+        update: { startDate: studyYear.startDate, endDate: studyYear.endDate },
+        create: {
+          classId,
+          studentId: student.id,
+          startDate: studyYear.startDate,
+          endDate: studyYear.endDate,
+        },
       });
+      enrolled += 1;
     }
-    return { ...result, enrolled: toEnroll.length };
+    return { ...result, enrolled };
+  }
+
+  private serializeClass(row: {
+    id: string;
+    name: string;
+    fieldOfStudy: string;
+    level: string;
+    studyYearId: string;
+    studyYear?: { id: string; name: string; startDate: Date; endDate: Date };
+    _count?: { students: number };
+  }) {
+    return {
+      ...row,
+      studyingYearName: row.studyYear?.name,
+      studyYear: row.studyYear
+        ? {
+            ...row.studyYear,
+            startDate: formatJalali(row.studyYear.startDate),
+            endDate: formatJalali(row.studyYear.endDate),
+          }
+        : undefined,
+    };
+  }
+
+  private async ensureStudyYear(id: string) {
+    const year = await this.prisma.studyYear.findUnique({ where: { id } });
+    if (!year) throw new NotFoundException('سال تحصیلی یافت نشد');
+    return year;
   }
 
   private async ensureExists(id: string) {
