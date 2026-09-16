@@ -9,6 +9,27 @@ function jalaliDate(jy: number, jm: number, jd: number) {
   return new Date(Date.UTC(g.gy, g.gm - 1, g.gd));
 }
 
+function weeklySlots() {
+  const hours = [
+    { name: 'ساعت اول', order: 1, startTime: '08:00', endTime: '10:00' },
+    { name: 'ساعت دوم', order: 2, startTime: '10:30', endTime: '12:30' },
+    { name: 'ساعت سوم', order: 3, startTime: '13:30', endTime: '15:30' },
+  ];
+  const slots: Array<{
+    name: string;
+    order: number;
+    startTime: string;
+    endTime: string;
+    cycleDay: number;
+  }> = [];
+  for (let day = 1; day <= 4; day += 1) {
+    for (const hour of hours) slots.push({ ...hour, cycleDay: day });
+  }
+  slots.push({ ...hours[0], cycleDay: 5 });
+  slots.push({ ...hours[1], cycleDay: 5 });
+  return slots;
+}
+
 async function main() {
   const adminHash = await bcrypt.hash('Admin@123', 10);
   const teacherHash = await bcrypt.hash('Teacher@123', 10);
@@ -120,21 +141,47 @@ async function main() {
     students.push(student);
   }
 
-  const schoolClass = await prisma.schoolClass.upsert({
+  const school = await prisma.school.findFirst();
+  const schoolRecord =
+    school ??
+    (await prisma.school.create({
+      data: { name: 'دبیرستان نمونه شهید بهشتی', address: 'تهران، خیابان انقلاب' },
+    }));
+
+  const studyYear = await prisma.studyYear.upsert({
     where: {
-      name_studyingYearName: { name: 'دوم تجربی', studyingYearName: '1405-1406' },
+      schoolId_name: { schoolId: schoolRecord.id, name: '1405-1406' },
     },
     update: {},
     create: {
+      schoolId: schoolRecord.id,
+      name: '1405-1406',
+      startDate: jalaliDate(1405, 7, 1),
+      endDate: jalaliDate(1406, 3, 31),
+    },
+  });
+
+  const schoolClass = await prisma.schoolClass.upsert({
+    where: {
+      studyYearId_name: { studyYearId: studyYear.id, name: 'دوم تجربی' },
+    },
+    update: {},
+    create: {
+      schoolId: schoolRecord.id,
+      studyYearId: studyYear.id,
       name: 'دوم تجربی',
       fieldOfStudy: 'علوم تجربی',
       level: 'سال دوم',
-      studyingYearName: '1405-1406',
     },
   });
 
   await prisma.classStudent.createMany({
-    data: students.map((s) => ({ classId: schoolClass.id, studentId: s.id })),
+    data: students.map((s) => ({
+      classId: schoolClass.id,
+      studentId: s.id,
+      startDate: studyYear.startDate,
+      endDate: studyYear.endDate,
+    })),
     skipDuplicates: true,
   });
 
@@ -145,20 +192,26 @@ async function main() {
         name: 'سیکل هفتگی',
         dayCount: 7,
         timeSlots: {
-          create: [
-            { name: 'ساعت اول', order: 1, startTime: '08:00', endTime: '10:00' },
-            { name: 'ساعت دوم', order: 2, startTime: '10:30', endTime: '12:30' },
-            { name: 'ساعت سوم', order: 3, startTime: '13:30', endTime: '15:30' },
-          ],
+          create: weeklySlots(),
         },
       },
+    });
+  } else {
+    const cycleId = cycle.id;
+    await prisma.lesson.deleteMany({ where: { classCycle: { cycleId } } });
+    await prisma.timeSlot.deleteMany({ where: { cycleId } });
+    await prisma.timeSlot.createMany({
+      data: weeklySlots().map((slot) => ({ ...slot, cycleId })),
     });
   }
 
   const slots = await prisma.timeSlot.findMany({
     where: { cycleId: cycle.id },
-    orderBy: { order: 'asc' },
+    orderBy: [{ cycleDay: 'asc' }, { order: 'asc' }],
   });
+  const slotByDayOrder = new Map(
+    slots.map((slot) => [`${slot.cycleDay}:${slot.order}`, slot]),
+  );
 
   let classCycle = await prisma.classCycle.findFirst({
     where: { classId: schoolClass.id, cycleId: cycle.id },
@@ -176,22 +229,21 @@ async function main() {
   }
 
   const courses = [
-    { day: 1, slot: 0, course: 'زیست‌شناسی', teacherId: teacher.id },
-    { day: 1, slot: 1, course: 'ریاضی', teacherId: mathTeacher.id },
-    { day: 1, slot: 2, course: 'شیمی', teacherId: teacher.id },
-    { day: 2, slot: 0, course: 'ریاضی', teacherId: mathTeacher.id },
-    { day: 2, slot: 1, course: 'زیست‌شناسی', teacherId: teacher.id },
-    { day: 3, slot: 0, course: 'زیست‌شناسی', teacherId: teacher.id },
-    { day: 3, slot: 1, course: 'ریاضی', teacherId: mathTeacher.id },
-    { day: 4, slot: 0, course: 'شیمی', teacherId: teacher.id },
-    { day: 4, slot: 1, course: 'ریاضی', teacherId: mathTeacher.id },
-    { day: 5, slot: 0, course: 'زیست‌شناسی', teacherId: teacher.id },
-    { day: 6, slot: 0, course: 'ریاضی', teacherId: mathTeacher.id },
-    { day: 7, slot: 0, course: 'زیست‌شناسی', teacherId: teacher.id },
+    { day: 1, slot: 1, course: 'زیست‌شناسی', teacherId: teacher.id },
+    { day: 1, slot: 2, course: 'ریاضی', teacherId: mathTeacher.id },
+    { day: 1, slot: 3, course: 'شیمی', teacherId: teacher.id },
+    { day: 2, slot: 1, course: 'ریاضی', teacherId: mathTeacher.id },
+    { day: 2, slot: 2, course: 'زیست‌شناسی', teacherId: teacher.id },
+    { day: 3, slot: 1, course: 'زیست‌شناسی', teacherId: teacher.id },
+    { day: 3, slot: 2, course: 'ریاضی', teacherId: mathTeacher.id },
+    { day: 4, slot: 1, course: 'شیمی', teacherId: teacher.id },
+    { day: 4, slot: 2, course: 'ریاضی', teacherId: mathTeacher.id },
+    { day: 5, slot: 1, course: 'زیست‌شناسی', teacherId: teacher.id },
+    { day: 5, slot: 2, course: 'ریاضی', teacherId: mathTeacher.id },
   ];
 
   for (const item of courses) {
-    const timeSlot = slots[item.slot];
+    const timeSlot = slotByDayOrder.get(`${item.day}:${item.slot}`);
     if (!timeSlot) continue;
     await prisma.lesson.upsert({
       where: {
@@ -236,6 +288,31 @@ async function main() {
         },
       },
     });
+  }
+
+  const holidays = [
+    {
+      title: 'تعطیلات نوروز',
+      type: 'HOLIDAY' as const,
+      startDate: jalaliDate(1406, 1, 1),
+      endDate: jalaliDate(1406, 1, 13),
+      note: 'سیزده روز تعطیلی آغاز سال',
+    },
+    {
+      title: 'تعطیلی به علت سرما',
+      type: 'CLOSURE' as const,
+      startDate: jalaliDate(1405, 10, 12),
+      endDate: jalaliDate(1405, 10, 13),
+      note: 'نمونه تعطیلی اضطراری',
+    },
+  ];
+  for (const holiday of holidays) {
+    const existing = await prisma.calendarException.findFirst({
+      where: { title: holiday.title, startDate: holiday.startDate },
+    });
+    if (!existing) {
+      await prisma.calendarException.create({ data: holiday });
+    }
   }
 
   console.log('Seed completed. admin / Admin@123  |  teacher / Teacher@123');
