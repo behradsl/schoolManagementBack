@@ -1,4 +1,9 @@
-import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Role } from '@prisma/client';
 import { ROLES_KEY } from '../decorators/roles.decorator';
@@ -15,6 +20,9 @@ export class RolesGuard implements CanActivate {
     ]);
     if (!roles || roles.length === 0) return true;
     const request = context.switchToHttp().getRequest<{ user: AuthUser }>();
-    return roles.includes(request.user?.role);
+    if (!request.user || !roles.includes(request.user.role)) {
+      throw new ForbiddenException('دسترسی به این بخش مجاز نیست');
+    }
+    return true;
   }
 }

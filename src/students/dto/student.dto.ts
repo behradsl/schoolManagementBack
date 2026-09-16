@@ -1,10 +1,12 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 
 export class CreateStudentDto {
   @IsString()
+  @MaxLength(80)
   firstName: string;
 
   @IsString()
+  @MaxLength(80)
   lastName: string;
 
   @IsOptional()
@@ -16,6 +18,7 @@ export class CreateStudentDto {
   phoneNumber?: string;
 
   @IsString()
+  @Matches(/^\d{8,12}$/, { message: 'کد ملی نامعتبر است' })
   nationalCode: string;
 
   @IsOptional()

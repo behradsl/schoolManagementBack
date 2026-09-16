@@ -12,12 +12,22 @@ import { JwtStrategy } from './jwt.strategy';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        secret: config.get<string>('JWT_SECRET', 'school-management-jwt-secret-change-me'),
-        signOptions: {
-          expiresIn: '7d',
-        },
-      }),
+      useFactory: (config: ConfigService) => {
+        const secret = config.get<string>('JWT_SECRET');
+        if (!secret) {
+          throw new Error('JWT_SECRET is required');
+        }
+        if (
+          process.env.NODE_ENV === 'production' &&
+          (secret === 'change-me' || secret.includes('change-me'))
+        ) {
+          throw new Error('JWT_SECRET must be a strong unique value in production');
+        }
+        return {
+          secret,
+          signOptions: { expiresIn: '7d' },
+        };
+      },
     }),
   ],
   controllers: [AuthController],

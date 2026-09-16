@@ -20,6 +20,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { excelBuffer, excelMulterOptions } from '../common/utils/upload';
 
 @Controller('students')
+@Roles(Role.ADMIN)
 export class StudentsController {
   constructor(private studentsService: StudentsService) {}
 

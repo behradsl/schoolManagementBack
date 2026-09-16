@@ -1,10 +1,12 @@
-import { IsString, MinLength } from 'class-validator';
+import { IsString, MaxLength, MinLength } from 'class-validator';
 
 export class LoginDto {
   @IsString()
+  @MaxLength(64)
   username: string;
 
   @IsString()
   @MinLength(4)
+  @MaxLength(128)
   password: string;
 }

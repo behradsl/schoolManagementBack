@@ -146,6 +146,9 @@ export class StudentsService {
     if (!records.length) {
       throw new BadRequestException('فایل اکسل خالی است');
     }
+    if (records.length > 2000) {
+      throw new BadRequestException('حداکثر ۲۰۰۰ ردیف در هر ورود مجاز است');
+    }
     const errors: Array<{ row: number; message: string }> = [];
     let created = 0;
     let updated = 0;

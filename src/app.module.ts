@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ConfigModule } from '@nestjs/config';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from './prisma/prisma.module';
 import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
@@ -19,6 +20,24 @@ import { HealthController } from './health.controller';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    ThrottlerModule.forRoot({
+      errorMessage:
+        'تعداد تلاش‌های شما بیش از حد مجاز است. لطفاً کمی بعد دوباره تلاش کنید.',
+      skipIf: (context) => {
+        const req = context.switchToHttp().getRequest<{ method?: string }>();
+        if (req.method === 'OPTIONS') return true;
+        // Local `nest start --watch` does not set NODE_ENV; do not lock out admins while developing.
+        return process.env.NODE_ENV !== 'production';
+      },
+      getTracker: (req: { ip?: string; headers?: Record<string, unknown>; socket?: { remoteAddress?: string } }) => {
+        const forwarded = req.headers?.['x-forwarded-for'];
+        if (typeof forwarded === 'string' && forwarded.trim()) {
+          return forwarded.split(',')[0].trim();
+        }
+        return req.ip || req.socket?.remoteAddress || 'unknown';
+      },
+      throttlers: [{ name: 'default', ttl: 60_000, limit: 300 }],
+    }),
     PrismaModule,
     AuthModule,
     UsersModule,
@@ -35,6 +54,7 @@ import { HealthController } from './health.controller';
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],
 })
 export class AppModule {}
