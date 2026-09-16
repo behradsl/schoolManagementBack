@@ -1,0 +1,188 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  TEACHER
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  DELAY
+  RUSH
+}
+
+enum JustificationType {
+  SICKNESS
+  PARENT_REQUEST
+  MANAGER_REQUEST
+  OTHER
+}
+
+model User {
+  id        String   @id @default(uuid())
+  username  String   @unique
+  password  String
+  role      Role
+  teacherId String?  @unique
+  teacher   Teacher? @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Student {
+  id                String   @id @default(uuid())
+  firstName         String
+  lastName          String
+  studentNumber     String?  @unique
+  phoneNumber       String?
+  nationalCode      String   @unique
+  birthDate         DateTime?
+  fatherFirstName   String?
+  fatherLastName    String?
+  fatherPhoneNumber String?
+  motherFirstName   String?
+  motherLastName    String?
+  motherPhoneNumber String?
+  address           String?
+  guardianName      String?
+  guardianLastName  String?
+  guardianPhone     String?
+  guardianAddress   String?
+  guardianRelation  String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  classes     ClassStudent[]
+  attendances AttendanceRecord[]
+}
+
+model Teacher {
+  id              String   @id @default(uuid())
+  firstName       String
+  lastName        String
+  phoneNumber     String?
+  personnelNumber String   @unique
+  teachingField   String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user    User?
+  lessons Lesson[]
+}
+
+model SchoolClass {
+  id               String   @id @default(uuid())
+  name             String
+  fieldOfStudy     String
+  level            String
+  studyingYearName String
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  students    ClassStudent[]
+  classCycles ClassCycle[]
+
+  @@unique([name, studyingYearName])
+}
+
+model ClassStudent {
+  classId   String
+  studentId String
+  class     SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student   Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  createdAt DateTime    @default(now())
+
+  @@id([classId, studentId])
+}
+
+model Cycle {
+  id        String   @id @default(uuid())
+  name      String
+  dayCount  Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  timeSlots   TimeSlot[]
+  classCycles ClassCycle[]
+}
+
+model TimeSlot {
+  id        String   @id @default(uuid())
+  cycleId   String
+  name      String
+  order     Int
+  startTime String
+  endTime   String
+  cycle     Cycle    @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  lessons   Lesson[]
+
+  @@unique([cycleId, order])
+}
+
+model ClassCycle {
+  id            String      @id @default(uuid())
+  classId       String
+  cycleId       String
+  startDate     DateTime
+  endDate       DateTime
+  startCycleDay Int
+  class         SchoolClass @relation(fields: [classId], references: [id], onDelete: Cascade)
+  cycle         Cycle       @relation(fields: [cycleId], references: [id], onDelete: Cascade)
+  lessons       Lesson[]
+  attendances   AttendanceRecord[]
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
+
+model Lesson {
+  id           String     @id @default(uuid())
+  classCycleId String
+  timeSlotId   String
+  cycleDay     Int
+  courseName   String
+  teacherId    String
+  classCycle   ClassCycle @relation(fields: [classCycleId], references: [id], onDelete: Cascade)
+  timeSlot     TimeSlot   @relation(fields: [timeSlotId], references: [id], onDelete: Restrict)
+  teacher      Teacher    @relation(fields: [teacherId], references: [id], onDelete: Restrict)
+  attendances  AttendanceRecord[]
+
+  @@unique([classCycleId, timeSlotId, cycleDay])
+}
+
+model AttendanceRecord {
+  id            String            @id @default(uuid())
+  studentId     String
+  lessonId      String
+  classCycleId  String
+  date          DateTime
+  status        AttendanceStatus
+  smsNotifiedAt DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  student       Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  lesson        Lesson            @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  classCycle    ClassCycle        @relation(fields: [classCycleId], references: [id], onDelete: Cascade)
+  justification Justification?
+
+  @@unique([studentId, lessonId, date])
+  @@index([date])
+  @@index([status])
+}
+
+model Justification {
+  id                 String             @id @default(uuid())
+  attendanceRecordId String             @unique
+  type               JustificationType
+  note               String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  attendanceRecord   AttendanceRecord   @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
+}

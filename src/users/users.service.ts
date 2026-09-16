@@ -1,0 +1,93 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import * as bcrypt from 'bcryptjs';
+import { Role } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { CreateUserDto, UpdateUserDto } from './dto/user.dto';
+
+@Injectable()
+export class UsersService {
+  constructor(private prisma: PrismaService) {}
+
+  async findAll() {
+    const users = await this.prisma.user.findMany({
+      include: { teacher: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    return users.map(({ password: _password, ...user }) => user);
+  }
+
+  async create(dto: CreateUserDto) {
+    const exists = await this.prisma.user.findUnique({
+      where: { username: dto.username.trim() },
+    });
+    if (exists) {
+      throw new ConflictException('این نام کاربری قبلا ثبت شده است');
+    }
+    if (dto.role === Role.TEACHER && !dto.teacherId) {
+      throw new BadRequestException('برای کاربر دبیر باید دبیر مرتبط انتخاب شود');
+    }
+    if (dto.teacherId) {
+      const teacher = await this.prisma.teacher.findUnique({
+        where: { id: dto.teacherId },
+      });
+      if (!teacher) throw new NotFoundException('دبیر یافت نشد');
+      const taken = await this.prisma.user.findUnique({
+        where: { teacherId: dto.teacherId },
+      });
+      if (taken) {
+        throw new ConflictException('برای این دبیر قبلا کاربر تعریف شده است');
+      }
+    }
+    const user = await this.prisma.user.create({
+      data: {
+        username: dto.username.trim(),
+        password: await bcrypt.hash(dto.password, 10),
+        role: dto.role,
+        teacherId: dto.role === Role.TEACHER ? dto.teacherId : null,
+      },
+      include: { teacher: true },
+    });
+    const { password: _password, ...safe } = user;
+    return safe;
+  }
+
+  async update(id: string, dto: UpdateUserDto) {
+    const user = await this.prisma.user.findUnique({ where: { id } });
+    if (!user) throw new NotFoundException('کاربر یافت نشد');
+    if (dto.username && dto.username.trim() !== user.username) {
+      const exists = await this.prisma.user.findUnique({
+        where: { username: dto.username.trim() },
+      });
+      if (exists) throw new ConflictException('این نام کاربری قبلا ثبت شده است');
+    }
+    const updated = await this.prisma.user.update({
+      where: { id },
+      data: {
+        username: dto.username?.trim(),
+        password: dto.password ? await bcrypt.hash(dto.password, 10) : undefined,
+        role: dto.role,
+        teacherId:
+          dto.role === Role.ADMIN
+            ? null
+            : dto.teacherId === undefined
+              ? undefined
+              : dto.teacherId,
+      },
+      include: { teacher: true },
+    });
+    const { password: _password, ...safe } = updated;
+    return safe;
+  }
+
+  async remove(id: string) {
+    const user = await this.prisma.user.findUnique({ where: { id } });
+    if (!user) throw new NotFoundException('کاربر یافت نشد');
+    await this.prisma.user.delete({ where: { id } });
+    return { success: true };
+  }
+}

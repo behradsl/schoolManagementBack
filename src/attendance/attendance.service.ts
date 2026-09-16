@@ -1,0 +1,183 @@
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { AttendanceStatus, Role } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service';
+import { SmsService } from '../sms/sms.service';
+import { AuthUser } from '../common/types/auth-user';
+import { formatJalali, parseJalali } from '../common/utils/jalali';
+import { serializeStudent } from '../common/utils/serializers';
+import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
+
+@Injectable()
+export class AttendanceService {
+  constructor(
+    private prisma: PrismaService,
+    private sms: SmsService,
+  ) {}
+
+  async getSession(lessonId: string, dateStr: string, user: AuthUser) {
+    const lesson = await this.prisma.lesson.findUnique({
+      where: { id: lessonId },
+      include: {
+        teacher: true,
+        timeSlot: true,
+        classCycle: { include: { class: true } },
+      },
+    });
+    if (!lesson) throw new NotFoundException('جلسه آموزشی یافت نشد');
+    this.assertTeacherAccess(user, lesson.teacherId);
+    const date = parseJalali(dateStr);
+    const enrollments = await this.prisma.classStudent.findMany({
+      where: { classId: lesson.classCycle.classId },
+      include: { student: true },
+      orderBy: { student: { lastName: 'asc' } },
+    });
+    const records = await this.prisma.attendanceRecord.findMany({
+      where: { lessonId, date },
+      include: { justification: true },
+    });
+    const byStudent = new Map(records.map((r) => [r.studentId, r]));
+    return {
+      lesson: {
+        id: lesson.id,
+        courseName: lesson.courseName,
+        teacher: lesson.teacher,
+        timeSlot: lesson.timeSlot,
+        class: lesson.classCycle.class,
+      },
+      date: formatJalali(date),
+      students: enrollments.map((item) => {
+        const record = byStudent.get(item.studentId);
+        return {
+          student: serializeStudent(item.student),
+          attendance: record
+            ? {
+                id: record.id,
+                status: record.status,
+                smsNotifiedAt: record.smsNotifiedAt,
+                justification: record.justification,
+              }
+            : null,
+        };
+      }),
+    };
+  }
+
+  async save(dto: SaveAttendanceDto, user: AuthUser) {
+    const lesson = await this.prisma.lesson.findUnique({
+      where: { id: dto.lessonId },
+    });
+    if (!lesson) throw new NotFoundException('جلسه آموزشی یافت نشد');
+    this.assertTeacherAccess(user, lesson.teacherId);
+    const date = parseJalali(dto.date);
+    const savedIds: string[] = [];
+    for (const item of dto.records) {
+      const record = await this.prisma.attendanceRecord.upsert({
+        where: {
+          studentId_lessonId_date: {
+            studentId: item.studentId,
+            lessonId: dto.lessonId,
+            date,
+          },
+        },
+        update: { status: item.status },
+        create: {
+          studentId: item.studentId,
+          lessonId: dto.lessonId,
+          classCycleId: lesson.classCycleId,
+          date,
+          status: item.status,
+        },
+      });
+      savedIds.push(record.id);
+      if (item.status === AttendanceStatus.PRESENT) {
+        await this.prisma.justification.deleteMany({
+          where: { attendanceRecordId: record.id },
+        });
+      } else if (item.justificationType) {
+        await this.prisma.justification.upsert({
+          where: { attendanceRecordId: record.id },
+          update: {
+            type: item.justificationType,
+            note: item.justificationNote?.trim() || null,
+          },
+          create: {
+            attendanceRecordId: record.id,
+            type: item.justificationType,
+            note: item.justificationNote?.trim() || null,
+          },
+        });
+      }
+    }
+    let smsResults: Array<{ studentId: string; sent: boolean; reason?: string }> =
+      [];
+    if (dto.notifySms) {
+      smsResults = await this.notifyUnjustifiedAbsences(dto.lessonId, date);
+    }
+    return { success: true, count: savedIds.length, smsResults };
+  }
+
+  async setJustification(attendanceId: string, dto: JustificationDto, user: AuthUser) {
+    const record = await this.prisma.attendanceRecord.findUnique({
+      where: { id: attendanceId },
+      include: { lesson: true },
+    });
+    if (!record) throw new NotFoundException('رکورد حضور و غیاب یافت نشد');
+    this.assertTeacherAccess(user, record.lesson.teacherId);
+    if (record.status === AttendanceStatus.PRESENT) {
+      throw new ForbiddenException('برای وضعیت حاضر نیاز به توجیه نیست');
+    }
+    return this.prisma.justification.upsert({
+      where: { attendanceRecordId: attendanceId },
+      update: { type: dto.type, note: dto.note?.trim() || null },
+      create: {
+        attendanceRecordId: attendanceId,
+        type: dto.type,
+        note: dto.note?.trim() || null,
+      },
+    });
+  }
+
+  async notifyUnjustifiedAbsences(lessonId: string, date: Date) {
+    const records = await this.prisma.attendanceRecord.findMany({
+      where: {
+        lessonId,
+        date,
+        status: AttendanceStatus.ABSENT,
+        justification: null,
+        smsNotifiedAt: null,
+      },
+      include: {
+        student: true,
+        lesson: { include: { timeSlot: true, classCycle: { include: { class: true } } } },
+      },
+    });
+    const results: Array<{ studentId: string; sent: boolean; reason?: string }> = [];
+    for (const record of records) {
+      const phone =
+        record.student.fatherPhoneNumber ||
+        record.student.motherPhoneNumber ||
+        record.student.guardianPhone ||
+        record.student.phoneNumber;
+      const message = `ولی محترم، دانش‌آموز ${record.student.firstName} ${record.student.lastName} در تاریخ ${formatJalali(date)} در درس ${record.lesson.courseName} (${record.lesson.classCycle.class.name}) غایب بوده است.`;
+      const result = await this.sms.send(phone, message);
+      if (result.sent) {
+        await this.prisma.attendanceRecord.update({
+          where: { id: record.id },
+          data: { smsNotifiedAt: new Date() },
+        });
+      }
+      results.push({ studentId: record.studentId, ...result });
+    }
+    return results;
+  }
+
+  private assertTeacherAccess(user: AuthUser, teacherId: string) {
+    if (user.role === Role.TEACHER && user.teacherId !== teacherId) {
+      throw new ForbiddenException('دسترسی به این جلسه برای شما مجاز نیست');
+    }
+  }
+}
