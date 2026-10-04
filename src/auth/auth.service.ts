@@ -20,10 +20,13 @@ export class AuthService {
 
   private cookieOptions(): CookieOptions {
     const production = this.config.get('NODE_ENV') === 'production';
+    const secureSetting = this.config.get<string>('COOKIE_SECURE');
+    const secure =
+      secureSetting === 'true' || (secureSetting !== 'false' && production);
     return {
       httpOnly: true,
-      secure: production,
-      sameSite: production ? 'strict' : 'lax',
+      secure,
+      sameSite: secure ? 'strict' : 'lax',
       path: '/',
       maxAge: SEVEN_DAYS_MS,
     };

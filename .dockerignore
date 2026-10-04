@@ -1,0 +1,10 @@
+node_modules
+pnpm-workspace.yaml
+!openssl-libs
+!openssl-libs/**
+dist
+.git
+.env
+.env.*
+coverage
+*.log
