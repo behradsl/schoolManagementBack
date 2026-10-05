@@ -104,8 +104,21 @@ export class StudentsService {
   }
 
   async remove(id: string) {
-    const student = await this.prisma.student.findUnique({ where: { id } });
+    const student = await this.prisma.student.findUnique({
+      where: { id },
+      include: { _count: { select: { classes: true, attendances: true } } },
+    });
     if (!student) throw new NotFoundException('دانش‌آموز یافت نشد');
+    if (student._count.attendances > 0) {
+      throw new BadRequestException(
+        'برای این دانش‌آموز حضور و غیاب ثبت شده و حذف ممکن نیست',
+      );
+    }
+    if (student._count.classes > 0) {
+      throw new BadRequestException(
+        'این دانش‌آموز در کلاس ثبت شده است. ابتدا عضویت را حذف کنید',
+      );
+    }
     await this.prisma.student.delete({ where: { id } });
     return { success: true };
   }

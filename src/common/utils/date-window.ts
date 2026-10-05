@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
+import { formatJalali } from './jalali';
 
 export function datesOverlap(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date) {
   return aStart.getTime() <= bEnd.getTime() && bStart.getTime() <= aEnd.getTime();
@@ -8,6 +9,25 @@ export function datesOverlap(aStart: Date, aEnd: Date, bStart: Date, bEnd: Date)
 export function assertValidRange(start: Date, end: Date) {
   if (end.getTime() < start.getTime()) {
     throw new BadRequestException('تاریخ پایان نمی‌تواند قبل از تاریخ شروع باشد');
+  }
+}
+
+export function assertWindowCoversAttendance(
+  start: Date,
+  end: Date,
+  earliest: Date | null | undefined,
+  latest: Date | null | undefined,
+  subject: string,
+) {
+  if (earliest && start.getTime() > earliest.getTime()) {
+    throw new BadRequestException(
+      `تاریخ شروع ${subject} نمی‌تواند بعد از ${formatJalali(earliest)} باشد؛ در این تاریخ حضور و غیاب ثبت شده است`,
+    );
+  }
+  if (latest && end.getTime() < latest.getTime()) {
+    throw new BadRequestException(
+      `تاریخ پایان ${subject} نمی‌تواند قبل از ${formatJalali(latest)} باشد؛ در این تاریخ حضور و غیاب ثبت شده است`,
+    );
   }
 }
 

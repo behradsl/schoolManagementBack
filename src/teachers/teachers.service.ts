@@ -85,8 +85,16 @@ export class TeachersService {
   }
 
   async remove(id: string) {
-    const teacher = await this.prisma.teacher.findUnique({ where: { id } });
+    const teacher = await this.prisma.teacher.findUnique({
+      where: { id },
+      include: { _count: { select: { lessons: true } } },
+    });
     if (!teacher) throw new NotFoundException('دبیر یافت نشد');
+    if (teacher._count.lessons > 0) {
+      throw new BadRequestException(
+        'این دبیر به درس کلاس اختصاص دارد و حذف ممکن نیست',
+      );
+    }
     await this.prisma.teacher.delete({ where: { id } });
     return { success: true };
   }

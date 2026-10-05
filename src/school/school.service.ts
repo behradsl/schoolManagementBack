@@ -66,6 +66,34 @@ export class SchoolService {
     const startDate = parseJalali(dto.startDate);
     const endDate = parseJalali(dto.endDate);
     assertValidRange(startDate, endDate);
+    const cycles = await this.prisma.classCycle.findMany({
+      where: { class: { studyYearId: id } },
+      include: { class: true },
+    });
+    const cycleOutside = cycles.find(
+      (item) =>
+        item.startDate.getTime() < startDate.getTime() ||
+        item.endDate.getTime() > endDate.getTime(),
+    );
+    if (cycleOutside) {
+      throw new BadRequestException(
+        `بازه سال تحصیلی نمی‌تواند اختصاص سیکل کلاس «${cycleOutside.class.name}» (${formatJalali(cycleOutside.startDate)} تا ${formatJalali(cycleOutside.endDate)}) را قطع کند`,
+      );
+    }
+    const enrollments = await this.prisma.classStudent.findMany({
+      where: { class: { studyYearId: id } },
+      include: { class: true, student: true },
+    });
+    const enrollmentOutside = enrollments.find(
+      (item) =>
+        item.startDate.getTime() < startDate.getTime() ||
+        item.endDate.getTime() > endDate.getTime(),
+    );
+    if (enrollmentOutside) {
+      throw new BadRequestException(
+        `بازه سال تحصیلی نمی‌تواند عضویت ${enrollmentOutside.student.firstName} ${enrollmentOutside.student.lastName} در کلاس «${enrollmentOutside.class.name}» را قطع کند`,
+      );
+    }
     const year = await this.prisma.studyYear.update({
       where: { id },
       data: { name: dto.name.trim(), startDate, endDate },

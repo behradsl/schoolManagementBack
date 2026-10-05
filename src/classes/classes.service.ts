@@ -20,6 +20,7 @@ import { formatJalali, parseJalali } from '../common/utils/jalali';
 import {
   assertStudentClassWindowFree,
   assertValidRange,
+  assertWindowCoversAttendance,
   assertWithinWindow,
 } from '../common/utils/date-window';
 
@@ -109,8 +110,34 @@ export class ClassesService {
   }
 
   async update(id: string, dto: UpdateClassDto) {
-    await this.ensureExists(id);
+    const current = await this.prisma.schoolClass.findUnique({
+      where: { id },
+      include: { classCycles: true, students: true },
+    });
+    if (!current) throw new NotFoundException('کلاس یافت نشد');
     const studyYear = await this.ensureStudyYear(dto.studyYearId);
+    if (dto.studyYearId !== current.studyYearId) {
+      const cycleOutside = current.classCycles.find(
+        (item) =>
+          item.startDate.getTime() < studyYear.startDate.getTime() ||
+          item.endDate.getTime() > studyYear.endDate.getTime(),
+      );
+      if (cycleOutside) {
+        throw new BadRequestException(
+          'سال تحصیلی جدید بازه سیکل‌های این کلاس را پوشش نمی‌دهد',
+        );
+      }
+      const enrollmentOutside = current.students.find(
+        (item) =>
+          item.startDate.getTime() < studyYear.startDate.getTime() ||
+          item.endDate.getTime() > studyYear.endDate.getTime(),
+      );
+      if (enrollmentOutside) {
+        throw new BadRequestException(
+          'سال تحصیلی جدید بازه عضویت دانش‌آموزان این کلاس را پوشش نمی‌دهد',
+        );
+      }
+    }
     return this.serializeClass(
       await this.prisma.schoolClass.update({
         where: { id },
@@ -126,7 +153,21 @@ export class ClassesService {
   }
 
   async remove(id: string) {
-    await this.ensureExists(id);
+    const schoolClass = await this.prisma.schoolClass.findUnique({
+      where: { id },
+      include: { _count: { select: { students: true, classCycles: true } } },
+    });
+    if (!schoolClass) throw new NotFoundException('کلاس یافت نشد');
+    if (schoolClass._count.classCycles > 0) {
+      throw new BadRequestException(
+        'برای این کلاس سیکل آموزشی تعریف شده است. ابتدا اختصاص سیکل را حذف کنید',
+      );
+    }
+    if (schoolClass._count.students > 0) {
+      throw new BadRequestException(
+        'این کلاس دانش‌آموز دارد. ابتدا عضویت دانش‌آموزان را حذف کنید',
+      );
+    }
     await this.prisma.schoolClass.delete({ where: { id } });
     return { success: true };
   }
@@ -156,6 +197,7 @@ export class ClassesService {
       'بازه عضویت باید داخل سال تحصیلی کلاس باشد',
     );
     await assertStudentClassWindowFree(this.prisma, studentId, startDate, endDate, classId);
+    await this.assertEnrollmentCoversAttendance(classId, studentId, startDate, endDate);
     await this.prisma.classStudent.upsert({
       where: { classId_studentId: { classId, studentId } },
       update: { startDate, endDate },
@@ -166,6 +208,14 @@ export class ClassesService {
 
   async removeStudent(classId: string, studentId: string) {
     await this.ensureExists(classId);
+    const attendance = await this.prisma.attendanceRecord.count({
+      where: { studentId, classCycle: { classId } },
+    });
+    if (attendance > 0) {
+      throw new BadRequestException(
+        'برای این دانش‌آموز در این کلاس حضور و غیاب ثبت شده و حذف عضویت ممکن نیست',
+      );
+    }
     await this.prisma.classStudent.delete({
       where: { classId_studentId: { classId, studentId } },
     });
@@ -240,6 +290,26 @@ export class ClassesService {
     const year = await this.prisma.studyYear.findUnique({ where: { id } });
     if (!year) throw new NotFoundException('سال تحصیلی یافت نشد');
     return year;
+  }
+
+  private async assertEnrollmentCoversAttendance(
+    classId: string,
+    studentId: string,
+    startDate: Date,
+    endDate: Date,
+  ) {
+    const attendance = await this.prisma.attendanceRecord.aggregate({
+      where: { studentId, classCycle: { classId } },
+      _min: { date: true },
+      _max: { date: true },
+    });
+    assertWindowCoversAttendance(
+      startDate,
+      endDate,
+      attendance._min.date,
+      attendance._max.date,
+      'عضویت',
+    );
   }
 
   private async ensureExists(id: string) {

@@ -3,7 +3,6 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateCalendarExceptionDto,
@@ -18,6 +17,7 @@ import { formatJalali, jalaliInfo, parseJalali } from '../common/utils/jalali';
 import {
   assertClassCycleWindowFree,
   assertValidRange,
+  assertWindowCoversAttendance,
   assertWithinWindow,
 } from '../common/utils/date-window';
 
@@ -90,22 +90,43 @@ export class CyclesService {
     await this.ensureCycle(id);
     this.assertSlots(dto.dayCount, dto.timeSlots);
     return this.prisma.$transaction(async (tx) => {
+      const existingSlots = await tx.timeSlot.findMany({
+        where: { cycleId: id },
+        include: { _count: { select: { lessons: true } } },
+      });
+      const keepIds = dto.timeSlots
+        ? dto.timeSlots.filter((slot) => slot.id).map((slot) => slot.id as string)
+        : existingSlots.map((slot) => slot.id);
+      for (const slot of existingSlots) {
+        const dropped =
+          slot.cycleDay > dto.dayCount ||
+          (dto.timeSlots ? !keepIds.includes(slot.id) : false);
+        if (dropped && slot._count.lessons > 0) {
+          throw new BadRequestException(
+            `ساعت «${slot.name}» روز ${slot.cycleDay} به درس کلاس اختصاص دارد و قابل حذف نیست`,
+          );
+        }
+      }
+      if (dto.timeSlots) {
+        for (const incoming of dto.timeSlots) {
+          if (!incoming.id) continue;
+          const current = existingSlots.find((slot) => slot.id === incoming.id);
+          if (!current || current._count.lessons === 0) continue;
+          if (current.cycleDay !== incoming.cycleDay) {
+            throw new BadRequestException(
+              `ساعت «${current.name}» دارای درس ثبت‌شده است و روز سیکل آن قابل تغییر نیست`,
+            );
+          }
+        }
+      }
       await tx.cycle.update({
         where: { id },
         data: { name: dto.name.trim(), dayCount: dto.dayCount },
-      });
-      await tx.lesson.deleteMany({
-        where: { timeSlot: { cycleId: id, cycleDay: { gt: dto.dayCount } } },
       });
       await tx.timeSlot.deleteMany({
         where: { cycleId: id, cycleDay: { gt: dto.dayCount } },
       });
       if (dto.timeSlots) {
-        const keepIds = dto.timeSlots.filter((s) => s.id).map((s) => s.id as string);
-        const staleLessons: Prisma.LessonWhereInput = keepIds.length
-          ? { timeSlot: { cycleId: id, id: { notIn: keepIds } } }
-          : { timeSlot: { cycleId: id } };
-        await tx.lesson.deleteMany({ where: staleLessons });
         await tx.timeSlot.deleteMany({
           where: keepIds.length
             ? { cycleId: id, id: { notIn: keepIds } }
@@ -132,7 +153,16 @@ export class CyclesService {
   }
 
   async remove(id: string) {
-    await this.ensureCycle(id);
+    const cycle = await this.prisma.cycle.findUnique({
+      where: { id },
+      include: { _count: { select: { classCycles: true } } },
+    });
+    if (!cycle) throw new NotFoundException('سیکل آموزشی یافت نشد');
+    if (cycle._count.classCycles > 0) {
+      throw new BadRequestException(
+        'این سیکل به کلاس اختصاص داده شده است و تا زمان حذف آن اختصاص‌ها قابل حذف نیست',
+      );
+    }
     await this.prisma.cycle.delete({ where: { id } });
     return { success: true };
   }
@@ -201,6 +231,26 @@ export class CyclesService {
       'بازه سیکل باید داخل سال تحصیلی کلاس باشد',
     );
     await assertClassCycleWindowFree(this.prisma, classCycle.classId, startDate, endDate, id);
+    const attendance = await this.prisma.attendanceRecord.aggregate({
+      where: { classCycleId: id },
+      _min: { date: true },
+      _max: { date: true },
+    });
+    assertWindowCoversAttendance(
+      startDate,
+      endDate,
+      attendance._min.date,
+      attendance._max.date,
+      'سیکل کلاس',
+    );
+    if (
+      startCycleDay !== classCycle.startCycleDay &&
+      (attendance._min.date || attendance._max.date)
+    ) {
+      throw new BadRequestException(
+        'با وجود حضور و غیاب ثبت‌شده، روز شروع سیکل قابل تغییر نیست',
+      );
+    }
     const updated = await this.prisma.classCycle.update({
       where: { id },
       data: { startDate, endDate, startCycleDay },
@@ -214,8 +264,16 @@ export class CyclesService {
   }
 
   async removeClassCycle(id: string) {
-    const classCycle = await this.prisma.classCycle.findUnique({ where: { id } });
+    const classCycle = await this.prisma.classCycle.findUnique({
+      where: { id },
+      include: { _count: { select: { lessons: true } } },
+    });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
+    if (classCycle._count.lessons > 0) {
+      throw new BadRequestException(
+        'برای این کلاس درس و دبیر ثبت شده است. تا وقتی اختصاص درسی وجود دارد، حذف سیکل کلاس ممکن نیست',
+      );
+    }
     await this.prisma.classCycle.delete({ where: { id } });
     return { success: true };
   }
@@ -226,7 +284,13 @@ export class CyclesService {
       include: {
         class: { include: { students: { include: { student: true } }, studyYear: true } },
         cycle: { include: { timeSlots: { orderBy: slotOrder } } },
-        lessons: { include: { teacher: true, timeSlot: true } },
+        lessons: {
+          include: {
+            teacher: true,
+            timeSlot: true,
+            _count: { select: { attendances: true } },
+          },
+        },
       },
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
@@ -236,6 +300,10 @@ export class CyclesService {
       endDate: formatJalali(classCycle.endDate),
       startDateInfo: jalaliInfo(classCycle.startDate),
       endDateInfo: jalaliInfo(classCycle.endDate),
+      lessons: classCycle.lessons.map((lesson) => ({
+        ...lesson,
+        attendanceCount: lesson._count.attendances,
+      })),
     };
   }
 
@@ -260,7 +328,29 @@ export class CyclesService {
     }
     await this.prisma.$transaction(async (tx) => {
       const keepKeys = dto.lessons.map((l) => `${l.cycleDay}:${l.timeSlotId}`);
-      const existing = await tx.lesson.findMany({ where: { classCycleId: id } });
+      const existing = await tx.lesson.findMany({
+        where: { classCycleId: id },
+        include: { _count: { select: { attendances: true } } },
+      });
+      for (const lesson of existing) {
+        if (lesson._count.attendances === 0) continue;
+        const next = dto.lessons.find(
+          (item) => item.cycleDay === lesson.cycleDay && item.timeSlotId === lesson.timeSlotId,
+        );
+        if (!next) {
+          throw new BadRequestException(
+            `درس «${lesson.courseName}» روز ${lesson.cycleDay} دارای حضور و غیاب است و قابل حذف نیست`,
+          );
+        }
+        if (
+          next.courseName.trim() !== lesson.courseName ||
+          next.teacherId !== lesson.teacherId
+        ) {
+          throw new BadRequestException(
+            `درس «${lesson.courseName}» روز ${lesson.cycleDay} دارای حضور و غیاب است و نام درس یا دبیر آن قابل تغییر نیست`,
+          );
+        }
+      }
       const toDelete = existing.filter(
         (l) => !keepKeys.includes(`${l.cycleDay}:${l.timeSlotId}`),
       );
