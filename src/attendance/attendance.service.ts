@@ -189,6 +189,8 @@ export class AttendanceService {
     date: Date,
     lesson: {
       cycleDay: number;
+      startDate: Date;
+      endDate: Date;
       timeSlot: { cycleDay: number };
       classCycle: { startDate: Date; startCycleDay: number; cycle: { dayCount: number } };
     },
@@ -207,6 +209,14 @@ export class AttendanceService {
     );
     if (cycleDay !== lesson.cycleDay || lesson.timeSlot.cycleDay !== cycleDay) {
       throw new BadRequestException('این درس در تاریخ انتخاب‌شده برگزار نمی‌شود');
+    }
+    if (
+      date.getTime() < lesson.startDate.getTime() ||
+      date.getTime() > lesson.endDate.getTime()
+    ) {
+      throw new BadRequestException(
+        `این درس فقط از ${formatJalali(lesson.startDate)} تا ${formatJalali(lesson.endDate)} برگزار می‌شود`,
+      );
     }
   }
 

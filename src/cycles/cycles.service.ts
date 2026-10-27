@@ -19,6 +19,7 @@ import {
   assertValidRange,
   assertWindowCoversAttendance,
   assertWithinWindow,
+  datesOverlap,
 } from '../common/utils/date-window';
 
 const slotOrder = [{ cycleDay: 'asc' as const }, { order: 'asc' as const }];
@@ -68,6 +69,11 @@ export class CyclesService {
             endDate: formatJalali(item.class.studyYear.endDate),
           },
         },
+        lessons: item.lessons.map((lesson) => ({
+          ...lesson,
+          startDate: formatJalali(lesson.startDate),
+          endDate: formatJalali(lesson.endDate),
+        })),
       })),
     };
   }
@@ -251,10 +257,52 @@ export class CyclesService {
         'با وجود حضور و غیاب ثبت‌شده، روز شروع سیکل قابل تغییر نیست',
       );
     }
-    const updated = await this.prisma.classCycle.update({
-      where: { id },
-      data: { startDate, endDate, startCycleDay },
-      include: { class: true, cycle: true },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const lessons = await tx.lesson.findMany({ where: { classCycleId: id } });
+      for (const lesson of lessons) {
+        const outside =
+          lesson.endDate.getTime() < startDate.getTime() ||
+          lesson.startDate.getTime() > endDate.getTime();
+        if (outside) {
+          const count = await tx.attendanceRecord.count({ where: { lessonId: lesson.id } });
+          if (count > 0) {
+            throw new BadRequestException(
+              `درس «${lesson.courseName}» خارج از بازه جدید سیکل است و حضور و غیاب دارد`,
+            );
+          }
+          await tx.lesson.delete({ where: { id: lesson.id } });
+          continue;
+        }
+        const nextStart = lesson.startDate.getTime() < startDate.getTime() ? startDate : lesson.startDate;
+        const nextEnd = lesson.endDate.getTime() > endDate.getTime() ? endDate : lesson.endDate;
+        if (
+          nextStart.getTime() === lesson.startDate.getTime() &&
+          nextEnd.getTime() === lesson.endDate.getTime()
+        ) {
+          continue;
+        }
+        const attendance = await tx.attendanceRecord.aggregate({
+          where: { lessonId: lesson.id },
+          _min: { date: true },
+          _max: { date: true },
+        });
+        assertWindowCoversAttendance(
+          nextStart,
+          nextEnd,
+          attendance._min.date,
+          attendance._max.date,
+          `درس «${lesson.courseName}»`,
+        );
+        await tx.lesson.update({
+          where: { id: lesson.id },
+          data: { startDate: nextStart, endDate: nextEnd },
+        });
+      }
+      return tx.classCycle.update({
+        where: { id },
+        data: { startDate, endDate, startCycleDay },
+        include: { class: true, cycle: true },
+      });
     });
     return {
       ...updated,
@@ -300,10 +348,15 @@ export class CyclesService {
       endDate: formatJalali(classCycle.endDate),
       startDateInfo: jalaliInfo(classCycle.startDate),
       endDateInfo: jalaliInfo(classCycle.endDate),
-      lessons: classCycle.lessons.map((lesson) => ({
-        ...lesson,
-        attendanceCount: lesson._count.attendances,
-      })),
+      lessons: classCycle.lessons
+        .slice()
+        .sort((a, b) => a.startDate.getTime() - b.startDate.getTime())
+        .map((lesson) => ({
+          ...lesson,
+          startDate: formatJalali(lesson.startDate),
+          endDate: formatJalali(lesson.endDate),
+          attendanceCount: lesson._count.attendances,
+        })),
     };
   }
 
@@ -314,7 +367,14 @@ export class CyclesService {
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
     const slots = new Map(classCycle.cycle.timeSlots.map((s) => [s.id, s]));
-    for (const lesson of dto.lessons) {
+    const seenIds = new Set<string>();
+    const parsed = dto.lessons.map((lesson) => {
+      if (lesson.id) {
+        if (seenIds.has(lesson.id)) {
+          throw new BadRequestException('یک بازه درس دو بار ارسال شده است');
+        }
+        seenIds.add(lesson.id);
+      }
       if (lesson.cycleDay < 1 || lesson.cycleDay > classCycle.cycle.dayCount) {
         throw new BadRequestException('شماره روز سیکل نامعتبر است');
       }
@@ -325,61 +385,113 @@ export class CyclesService {
       if (slot.cycleDay !== lesson.cycleDay) {
         throw new BadRequestException('این ساعت آموزشی مربوط به این روز سیکل نیست');
       }
+      let startDate: Date;
+      let endDate: Date;
+      try {
+        startDate = parseJalali(lesson.startDate);
+        endDate = parseJalali(lesson.endDate);
+      } catch {
+        throw new BadRequestException('تاریخ شمسی نامعتبر است');
+      }
+      const courseName = lesson.courseName.trim();
+      assertValidRange(startDate, endDate);
+      assertWithinWindow(
+        startDate,
+        endDate,
+        classCycle.startDate,
+        classCycle.endDate,
+        `بازه درس «${courseName}» باید داخل بازه سیکل کلاس (از ${formatJalali(classCycle.startDate)} تا ${formatJalali(classCycle.endDate)}) باشد`,
+      );
+      return {
+        ...lesson,
+        courseName,
+        startDate,
+        endDate,
+        slotName: slot.name,
+      };
+    });
+    const bySlot = new Map<string, typeof parsed>();
+    for (const lesson of parsed) {
+      const key = `${lesson.cycleDay}:${lesson.timeSlotId}`;
+      const list = bySlot.get(key) ?? [];
+      for (const other of list) {
+        if (datesOverlap(lesson.startDate, lesson.endDate, other.startDate, other.endDate)) {
+          throw new BadRequestException(
+            `در روز ${lesson.cycleDay}، ساعت «${lesson.slotName}»، بازه ${formatJalali(lesson.startDate)} تا ${formatJalali(lesson.endDate)} با بازه ${formatJalali(other.startDate)} تا ${formatJalali(other.endDate)} تداخل دارد`,
+          );
+        }
+      }
+      list.push(lesson);
+      bySlot.set(key, list);
+    }
+    const teacherIds = [...new Set(parsed.map((lesson) => lesson.teacherId))];
+    if (teacherIds.length) {
+      const count = await this.prisma.teacher.count({ where: { id: { in: teacherIds } } });
+      if (count !== teacherIds.length) {
+        throw new BadRequestException('دبیر انتخاب‌شده یافت نشد');
+      }
     }
     await this.prisma.$transaction(async (tx) => {
-      const keepKeys = dto.lessons.map((l) => `${l.cycleDay}:${l.timeSlotId}`);
       const existing = await tx.lesson.findMany({
         where: { classCycleId: id },
         include: { _count: { select: { attendances: true } } },
       });
+      const existingById = new Map(existing.map((lesson) => [lesson.id, lesson]));
+      for (const lesson of parsed) {
+        if (lesson.id && !existingById.has(lesson.id)) {
+          throw new BadRequestException('بازه درس یافت نشد');
+        }
+      }
       for (const lesson of existing) {
         if (lesson._count.attendances === 0) continue;
-        const next = dto.lessons.find(
-          (item) => item.cycleDay === lesson.cycleDay && item.timeSlotId === lesson.timeSlotId,
-        );
+        const next = parsed.find((item) => item.id === lesson.id);
         if (!next) {
           throw new BadRequestException(
-            `درس «${lesson.courseName}» روز ${lesson.cycleDay} دارای حضور و غیاب است و قابل حذف نیست`,
+            `درس «${lesson.courseName}» از ${formatJalali(lesson.startDate)} تا ${formatJalali(lesson.endDate)} دارای حضور و غیاب است و قابل حذف نیست`,
           );
         }
         if (
-          next.courseName.trim() !== lesson.courseName ||
-          next.teacherId !== lesson.teacherId
+          next.courseName !== lesson.courseName ||
+          next.teacherId !== lesson.teacherId ||
+          next.cycleDay !== lesson.cycleDay ||
+          next.timeSlotId !== lesson.timeSlotId
         ) {
           throw new BadRequestException(
-            `درس «${lesson.courseName}» روز ${lesson.cycleDay} دارای حضور و غیاب است و نام درس یا دبیر آن قابل تغییر نیست`,
+            `درس «${lesson.courseName}» دارای حضور و غیاب است و نام درس، دبیر یا جلسه آن قابل تغییر نیست`,
           );
         }
+        const attendance = await tx.attendanceRecord.aggregate({
+          where: { lessonId: lesson.id },
+          _min: { date: true },
+          _max: { date: true },
+        });
+        assertWindowCoversAttendance(
+          next.startDate,
+          next.endDate,
+          attendance._min.date,
+          attendance._max.date,
+          `درس «${lesson.courseName}»`,
+        );
       }
-      const toDelete = existing.filter(
-        (l) => !keepKeys.includes(`${l.cycleDay}:${l.timeSlotId}`),
-      );
+      const keep = new Set(parsed.map((lesson) => lesson.id).filter((lessonId): lessonId is string => !!lessonId));
+      const toDelete = existing.filter((lesson) => !keep.has(lesson.id));
       if (toDelete.length) {
-        await tx.lesson.deleteMany({
-          where: { id: { in: toDelete.map((l) => l.id) } },
-        });
+        await tx.lesson.deleteMany({ where: { id: { in: toDelete.map((lesson) => lesson.id) } } });
       }
-      for (const lesson of dto.lessons) {
-        await tx.lesson.upsert({
-          where: {
-            classCycleId_timeSlotId_cycleDay: {
-              classCycleId: id,
-              timeSlotId: lesson.timeSlotId,
-              cycleDay: lesson.cycleDay,
-            },
-          },
-          update: {
-            courseName: lesson.courseName.trim(),
-            teacherId: lesson.teacherId,
-          },
-          create: {
-            classCycleId: id,
-            timeSlotId: lesson.timeSlotId,
-            cycleDay: lesson.cycleDay,
-            courseName: lesson.courseName.trim(),
-            teacherId: lesson.teacherId,
-          },
-        });
+      for (const lesson of parsed) {
+        const data = {
+          courseName: lesson.courseName,
+          teacherId: lesson.teacherId,
+          cycleDay: lesson.cycleDay,
+          timeSlotId: lesson.timeSlotId,
+          startDate: lesson.startDate,
+          endDate: lesson.endDate,
+        };
+        if (lesson.id) {
+          await tx.lesson.update({ where: { id: lesson.id }, data });
+        } else {
+          await tx.lesson.create({ data: { ...data, classCycleId: id } });
+        }
       }
     });
     return this.getClassCycle(id);

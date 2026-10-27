@@ -62,8 +62,16 @@ export class UsersService {
     if (!user) throw new NotFoundException('کاربر یافت نشد');
     const username = dto.username.trim();
     if (!username) throw new BadRequestException('نام کاربری الزامی است');
-    const changingPassword = dto.password !== undefined || dto.passwordConfirm !== undefined;
+    const changingPassword =
+      dto.password !== undefined ||
+      dto.passwordConfirm !== undefined ||
+      dto.currentPassword !== undefined;
     if (changingPassword) {
+      if (!dto.currentPassword || !dto.password) {
+        throw new BadRequestException('برای تغییر رمز، رمز فعلی و رمز جدید را وارد کنید');
+      }
+      const matches = await bcrypt.compare(dto.currentPassword, user.password);
+      if (!matches) throw new BadRequestException('رمز فعلی نادرست است');
       this.assertPasswordConfirmed(dto.password, dto.passwordConfirm, true);
     }
     if (username !== user.username) {
@@ -85,24 +93,42 @@ export class UsersService {
   async update(id: string, dto: UpdateUserDto) {
     const user = await this.prisma.user.findUnique({ where: { id } });
     if (!user) throw new NotFoundException('کاربر یافت نشد');
-    if (dto.username && dto.username.trim() !== user.username) {
-      const exists = await this.prisma.user.findUnique({
-        where: { username: dto.username.trim() },
-      });
+    const username = dto.username?.trim();
+    if (dto.username !== undefined && !username) {
+      throw new BadRequestException('نام کاربری الزامی است');
+    }
+    if (username && username !== user.username) {
+      const exists = await this.prisma.user.findUnique({ where: { username } });
       if (exists) throw new ConflictException('این نام کاربری قبلا ثبت شده است');
+    }
+    const role = dto.role ?? user.role;
+    const changingPassword = dto.password !== undefined || dto.passwordConfirm !== undefined;
+    if (changingPassword) {
+      this.assertPasswordConfirmed(dto.password, dto.passwordConfirm, true);
+    }
+    let teacherId: string | null | undefined;
+    if (role === Role.ADMIN) {
+      teacherId = null;
+    } else if (dto.teacherId !== undefined || dto.role === Role.TEACHER) {
+      const nextTeacherId = dto.teacherId || user.teacherId;
+      if (!nextTeacherId) {
+        throw new BadRequestException('برای کاربر دبیر باید دبیر مرتبط انتخاب شود');
+      }
+      const teacher = await this.prisma.teacher.findUnique({ where: { id: nextTeacherId } });
+      if (!teacher) throw new NotFoundException('دبیر یافت نشد');
+      const taken = await this.prisma.user.findUnique({ where: { teacherId: nextTeacherId } });
+      if (taken && taken.id !== id) {
+        throw new ConflictException('برای این دبیر قبلا کاربر تعریف شده است');
+      }
+      teacherId = nextTeacherId;
     }
     const updated = await this.prisma.user.update({
       where: { id },
       data: {
-        username: dto.username?.trim(),
-        password: dto.password ? await bcrypt.hash(dto.password, 10) : undefined,
+        username,
+        password: changingPassword && dto.password ? await bcrypt.hash(dto.password, 10) : undefined,
         role: dto.role,
-        teacherId:
-          dto.role === Role.ADMIN
-            ? null
-            : dto.teacherId === undefined
-              ? undefined
-              : dto.teacherId,
+        teacherId,
       },
       include: { teacher: true },
     });
