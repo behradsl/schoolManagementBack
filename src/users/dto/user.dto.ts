@@ -32,6 +32,10 @@ export class UpdateUserDto {
   password?: string;
 
   @IsOptional()
+  @IsString()
+  passwordConfirm?: string;
+
+  @IsOptional()
   @IsEnum(Role)
   role?: Role;
 
@@ -44,6 +48,10 @@ export class UpdateOwnAccountDto {
   @IsString()
   @MinLength(1)
   username: string;
+
+  @IsOptional()
+  @IsString()
+  currentPassword?: string;
 
   @IsOptional()
   @IsString()
