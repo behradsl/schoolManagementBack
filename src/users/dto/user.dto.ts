@@ -9,6 +9,10 @@ export class CreateUserDto {
   @MinLength(6)
   password: string;
 
+  @IsString()
+  @MinLength(6)
+  passwordConfirm: string;
+
   @IsEnum(Role)
   role: Role;
 
@@ -34,4 +38,19 @@ export class UpdateUserDto {
   @IsOptional()
   @IsString()
   teacherId?: string | null;
+}
+
+export class UpdateOwnAccountDto {
+  @IsString()
+  @MinLength(1)
+  username: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(6)
+  password?: string;
+
+  @IsOptional()
+  @IsString()
+  passwordConfirm?: string;
 }
