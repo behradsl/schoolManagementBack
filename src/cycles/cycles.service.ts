@@ -13,7 +13,7 @@ import {
   UpdateClassCycleDto,
   UpdateCycleDto,
 } from './dto/cycle.dto';
-import { formatJalali, jalaliInfo, parseJalali } from '../common/utils/jalali';
+import { cycleDayForDate, formatJalali, jalaliInfo, parseJalali } from '../common/utils/jalali';
 import {
   assertClassCycleWindowFree,
   assertValidRange,
@@ -23,6 +23,48 @@ import {
 } from '../common/utils/date-window';
 
 const slotOrder = [{ cycleDay: 'asc' as const }, { order: 'asc' as const }];
+
+type TeacherSession = {
+  teacherId: string;
+  teacherName: string;
+  courseName: string;
+  className: string;
+  cycleDay: number;
+  startTime: string;
+  endTime: string;
+  startDate: Date;
+  endDate: Date;
+  classCycleStart: Date;
+  startCycleDay: number;
+  dayCount: number;
+};
+
+function clockTimesOverlap(aStart: string, aEnd: string, bStart: string, bEnd: string) {
+  return aStart < bEnd && bStart < aEnd;
+}
+
+function conflictingTeachingDate(
+  a: TeacherSession,
+  b: TeacherSession,
+  closed: Array<{ startDate: Date; endDate: Date }>,
+) {
+  if (a.teacherId !== b.teacherId) return null;
+  if (!clockTimesOverlap(a.startTime, a.endTime, b.startTime, b.endTime)) return null;
+  const start = a.startDate.getTime() > b.startDate.getTime() ? a.startDate : b.startDate;
+  const end = a.endDate.getTime() < b.endDate.getTime() ? a.endDate : b.endDate;
+  if (start.getTime() > end.getTime()) return null;
+  for (let time = start.getTime(); time <= end.getTime(); time += 86400000) {
+    const date = new Date(time);
+    const closedDay = closed.some(
+      (row) => row.startDate.getTime() <= time && time <= row.endDate.getTime(),
+    );
+    if (closedDay) continue;
+    const dayA = cycleDayForDate(a.classCycleStart, a.startCycleDay, a.dayCount, date);
+    const dayB = cycleDayForDate(b.classCycleStart, b.startCycleDay, b.dayCount, date);
+    if (dayA === a.cycleDay && dayB === b.cycleDay) return date;
+  }
+  return null;
+}
 
 @Injectable()
 export class CyclesService {
@@ -124,6 +166,12 @@ export class CyclesService {
             );
           }
         }
+        const timeChanged = dto.timeSlots.some((incoming) => {
+          if (!incoming.id) return false;
+          const current = existingSlots.find((slot) => slot.id === incoming.id);
+          return !!current && (current.startTime !== incoming.startTime || current.endTime !== incoming.endTime);
+        });
+        if (timeChanged) await this.assertSlotTimesKeepTeachersFree(id, dto.timeSlots);
       }
       await tx.cycle.update({
         where: { id },
@@ -363,7 +411,7 @@ export class CyclesService {
   async setLessons(id: string, dto: SetLessonsDto) {
     const classCycle = await this.prisma.classCycle.findUnique({
       where: { id },
-      include: { cycle: { include: { timeSlots: true } } },
+      include: { class: true, cycle: { include: { timeSlots: true } } },
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
     const slots = new Map(classCycle.cycle.timeSlots.map((s) => [s.id, s]));
@@ -408,6 +456,8 @@ export class CyclesService {
         startDate,
         endDate,
         slotName: slot.name,
+        startTime: slot.startTime,
+        endTime: slot.endTime,
       };
     });
     const bySlot = new Map<string, typeof parsed>();
@@ -425,12 +475,43 @@ export class CyclesService {
       bySlot.set(key, list);
     }
     const teacherIds = [...new Set(parsed.map((lesson) => lesson.teacherId))];
-    if (teacherIds.length) {
-      const count = await this.prisma.teacher.count({ where: { id: { in: teacherIds } } });
-      if (count !== teacherIds.length) {
-        throw new BadRequestException('دبیر انتخاب‌شده یافت نشد');
-      }
+    const teachers = teacherIds.length
+      ? await this.prisma.teacher.findMany({
+          where: { id: { in: teacherIds } },
+          select: { id: true, firstName: true, lastName: true },
+        })
+      : [];
+    if (teachers.length !== teacherIds.length) {
+      throw new BadRequestException('دبیر انتخاب‌شده یافت نشد');
     }
+    const teacherName = new Map(teachers.map((teacher) => [teacher.id, `${teacher.firstName} ${teacher.lastName}`]));
+    const others = teacherIds.length
+      ? await this.prisma.lesson.findMany({
+          where: { teacherId: { in: teacherIds }, classCycleId: { not: id } },
+          include: {
+            teacher: true,
+            timeSlot: true,
+            classCycle: { include: { class: true, cycle: true } },
+          },
+        })
+      : [];
+    await this.assertNoTeacherClash([
+      ...parsed.map((lesson) => ({
+        teacherId: lesson.teacherId,
+        teacherName: teacherName.get(lesson.teacherId) ?? '',
+        courseName: lesson.courseName,
+        className: classCycle.class.name,
+        cycleDay: lesson.cycleDay,
+        startTime: lesson.startTime,
+        endTime: lesson.endTime,
+        startDate: lesson.startDate,
+        endDate: lesson.endDate,
+        classCycleStart: classCycle.startDate,
+        startCycleDay: classCycle.startCycleDay,
+        dayCount: classCycle.cycle.dayCount,
+      })),
+      ...others.map((lesson) => this.sessionFromLesson(lesson)),
+    ]);
     await this.prisma.$transaction(async (tx) => {
       const existing = await tx.lesson.findMany({
         where: { classCycleId: id },
@@ -606,5 +687,90 @@ export class CyclesService {
     const cycle = await this.prisma.cycle.findUnique({ where: { id } });
     if (!cycle) throw new NotFoundException('سیکل آموزشی یافت نشد');
     return cycle;
+  }
+
+  private sessionFromLesson(lesson: {
+    teacherId: string;
+    courseName: string;
+    cycleDay: number;
+    startDate: Date;
+    endDate: Date;
+    timeSlotId: string;
+    teacher: { firstName: string; lastName: string };
+    timeSlot: { startTime: string; endTime: string };
+    classCycle: {
+      startDate: Date;
+      startCycleDay: number;
+      class: { name: string };
+      cycle: { dayCount: number };
+    };
+  }): TeacherSession {
+    return {
+      teacherId: lesson.teacherId,
+      teacherName: `${lesson.teacher.firstName} ${lesson.teacher.lastName}`,
+      courseName: lesson.courseName,
+      className: lesson.classCycle.class.name,
+      cycleDay: lesson.cycleDay,
+      startTime: lesson.timeSlot.startTime,
+      endTime: lesson.timeSlot.endTime,
+      startDate: lesson.startDate,
+      endDate: lesson.endDate,
+      classCycleStart: lesson.classCycle.startDate,
+      startCycleDay: lesson.classCycle.startCycleDay,
+      dayCount: lesson.classCycle.cycle.dayCount,
+    };
+  }
+
+  private async assertSlotTimesKeepTeachersFree(
+    cycleId: string,
+    slots: NonNullable<UpdateCycleDto['timeSlots']>,
+  ) {
+    const lessons = await this.prisma.lesson.findMany({
+      where: { timeSlot: { cycleId } },
+      include: {
+        teacher: true,
+        timeSlot: true,
+        classCycle: { include: { class: true, cycle: true } },
+      },
+    });
+    if (!lessons.length) return;
+    const teacherIds = [...new Set(lessons.map((lesson) => lesson.teacherId))];
+    const others = await this.prisma.lesson.findMany({
+      where: { teacherId: { in: teacherIds }, timeSlot: { cycleId: { not: cycleId } } },
+      include: {
+        teacher: true,
+        timeSlot: true,
+        classCycle: { include: { class: true, cycle: true } },
+      },
+    });
+    const nextTime = new Map(slots.filter((slot) => slot.id).map((slot) => [slot.id as string, slot]));
+    const sessions = [...lessons, ...others].map((lesson) => {
+      const session = this.sessionFromLesson(lesson);
+      const replacement = nextTime.get(lesson.timeSlotId);
+      if (replacement) {
+        session.startTime = replacement.startTime;
+        session.endTime = replacement.endTime;
+      }
+      return session;
+    });
+    await this.assertNoTeacherClash(sessions);
+  }
+
+  private async assertNoTeacherClash(sessions: TeacherSession[]) {
+    if (sessions.length < 2) return;
+    const closed = await this.prisma.calendarException.findMany({
+      select: { startDate: true, endDate: true },
+    });
+    for (let i = 0; i < sessions.length; i += 1) {
+      for (let j = i + 1; j < sessions.length; j += 1) {
+        const date = conflictingTeachingDate(sessions[i], sessions[j], closed);
+        if (!date) continue;
+        const left = sessions[i];
+        const right = sessions[j];
+        throw new BadRequestException(
+          `دبیر «${left.teacherName}» در تاریخ ${formatJalali(date)} هم‌زمان دو جلسه دارد: «${left.courseName}» کلاس «${left.className}» (${left.startTime} تا ${left.endTime}) و «${right.courseName}» کلاس «${right.className}» (${right.startTime} تا ${right.endTime})`,
+        );
+      }
+    }
   }
 }
