@@ -50,7 +50,10 @@ export class ScheduleService {
       include: {
         class: true,
         cycle: { include: { timeSlots: { orderBy: [{ cycleDay: 'asc' }, { order: 'asc' }] } } },
-        lessons: { include: { teacher: true, timeSlot: true } },
+        lessons: {
+          where: { startDate: { lte: date }, endDate: { gte: date } },
+          include: { teacher: true, timeSlot: true },
+        },
       },
     });
     const sessions: Array<{

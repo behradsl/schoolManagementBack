@@ -6,6 +6,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   MaxLength,
   Min,
@@ -95,6 +96,10 @@ export class UpdateClassCycleDto {
 }
 
 export class LessonCellDto {
+  @IsOptional()
+  @IsUUID()
+  id?: string;
+
   @IsInt()
   @Min(1)
   cycleDay: number;
@@ -108,6 +113,12 @@ export class LessonCellDto {
 
   @IsString()
   teacherId: string;
+
+  @IsString()
+  startDate: string;
+
+  @IsString()
+  endDate: string;
 }
 
 export class SetLessonsDto {

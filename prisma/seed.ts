@@ -245,23 +245,31 @@ async function main() {
   for (const item of courses) {
     const timeSlot = slotByDayOrder.get(`${item.day}:${item.slot}`);
     if (!timeSlot) continue;
-    await prisma.lesson.upsert({
+    const existingLesson = await prisma.lesson.findFirst({
       where: {
-        classCycleId_timeSlotId_cycleDay: {
-          classCycleId: classCycle.id,
-          timeSlotId: timeSlot.id,
-          cycleDay: item.day,
-        },
-      },
-      update: { courseName: item.course, teacherId: item.teacherId },
-      create: {
         classCycleId: classCycle.id,
         timeSlotId: timeSlot.id,
         cycleDay: item.day,
-        courseName: item.course,
-        teacherId: item.teacherId,
       },
     });
+    if (existingLesson) {
+      await prisma.lesson.update({
+        where: { id: existingLesson.id },
+        data: { courseName: item.course, teacherId: item.teacherId },
+      });
+    } else {
+      await prisma.lesson.create({
+        data: {
+          classCycleId: classCycle.id,
+          timeSlotId: timeSlot.id,
+          cycleDay: item.day,
+          courseName: item.course,
+          teacherId: item.teacherId,
+          startDate: classCycle.startDate,
+          endDate: classCycle.endDate,
+        },
+      });
+    }
   }
 
   const lesson = await prisma.lesson.findFirst({
