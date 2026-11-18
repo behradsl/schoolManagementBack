@@ -8,6 +8,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { AttendanceStatus, JustificationType } from '@prisma/client';
+import { DailyGradeDto } from '../../grades/dto/grade.dto';
 
 export class AttendanceItemDto {
   @IsString()
@@ -40,6 +41,12 @@ export class SaveAttendanceDto {
   @IsOptional()
   @IsBoolean()
   notifySms?: boolean;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => DailyGradeDto)
+  factorGrades?: DailyGradeDto[];
 }
 
 export class JustificationDto {

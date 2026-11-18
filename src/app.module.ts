@@ -13,6 +13,7 @@ import { CyclesModule } from './cycles/cycles.module';
 import { ScheduleModule } from './schedule/schedule.module';
 import { AttendanceModule } from './attendance/attendance.module';
 import { ReportsModule } from './reports/reports.module';
+import { GradesModule } from './grades/grades.module';
 import { SmsModule } from './sms/sms.module';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
@@ -50,6 +51,7 @@ import { HealthController } from './health.controller';
     ScheduleModule,
     AttendanceModule,
     ReportsModule,
+    GradesModule,
     SmsModule,
   ],
   controllers: [HealthController],

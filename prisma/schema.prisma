@@ -31,6 +31,25 @@ enum CalendarExceptionType {
   CLOSURE
 }
 
+enum FactorPeriod {
+  DAILY
+  MONTHLY
+}
+
+enum FactorKind {
+  INPUT
+  CALCULATED
+}
+
+enum FactorOperation {
+  SUM
+  SUBTRACT
+  MULTIPLY
+  DIVIDE
+  AVERAGE
+  SCALE
+}
+
 model User {
   id        String   @id @default(uuid())
   username  String   @unique
@@ -92,6 +111,7 @@ model Student {
 
   classes     ClassStudent[]
   attendances AttendanceRecord[]
+  grades      GradeEntry[]
 }
 
 model Teacher {
@@ -122,6 +142,7 @@ model SchoolClass {
   studyYear   StudyYear      @relation(fields: [studyYearId], references: [id], onDelete: Restrict)
   students    ClassStudent[]
   classCycles ClassCycle[]
+  gradeFactors GradeFactor[]
 
   @@unique([studyYearId, name])
 }
@@ -231,6 +252,63 @@ model AttendanceRecord {
   @@unique([studentId, lessonId, date])
   @@index([date])
   @@index([status])
+}
+
+model GradeFactor {
+  id          String           @id @default(uuid())
+  classId     String
+  courseName  String
+  name        String
+  description String?
+  period      FactorPeriod
+  kind        FactorKind
+  minGrade    Decimal          @db.Decimal(6, 2)
+  maxGrade    Decimal          @db.Decimal(6, 2)
+  operation   FactorOperation?
+  scaleToMax  Decimal?         @db.Decimal(6, 2)
+  definedBy   Role
+  isDefault   Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  class       SchoolClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  sources     GradeFactorSource[] @relation("Formula")
+  usedBy      GradeFactorSource[] @relation("Source")
+  grades      GradeEntry[]
+
+  @@unique([classId, courseName, name])
+  @@index([classId, courseName])
+}
+
+model GradeFactorSource {
+  factorId String
+  sourceId String
+  position Int
+  factor   GradeFactor @relation("Formula", fields: [factorId], references: [id], onDelete: Cascade)
+  source   GradeFactor @relation("Source", fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([factorId, sourceId])
+  @@unique([factorId, position])
+}
+
+model GradeEntry {
+  id         String      @id @default(uuid())
+  factorId   String
+  studentId  String
+  periodKey  String
+  value      Decimal     @db.Decimal(8, 2)
+  calculated Boolean     @default(false)
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  factor     GradeFactor @relation(fields: [factorId], references: [id], onDelete: Cascade)
+  student    Student     @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([factorId, studentId, periodKey])
+  @@index([factorId, periodKey])
+}
+
+model FactorMonthClose {
+  month    String   @id
+  closedAt DateTime @default(now())
 }
 
 model Justification {

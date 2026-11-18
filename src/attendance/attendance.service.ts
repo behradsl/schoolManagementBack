@@ -13,6 +13,7 @@ import { cycleDayForDate, formatJalali, parseJalali } from '../common/utils/jala
 import { serializeStudent } from '../common/utils/serializers';
 import { compareByLastName } from '../common/utils/persian-name';
 import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
+import { GradesService } from '../grades/grades.service';
 
 @Injectable()
 export class AttendanceService {
@@ -20,6 +21,7 @@ export class AttendanceService {
     private prisma: PrismaService,
     private sms: SmsService,
     private cyclesService: CyclesService,
+    private grades: GradesService,
   ) {}
 
   async getSession(lessonId: string, dateStr: string, user: AuthUser) {
@@ -49,6 +51,7 @@ export class AttendanceService {
       include: { justification: true },
     });
     const byStudent = new Map(records.map((r) => [r.studentId, r]));
+    const factors = await this.grades.dailyInputsForLesson(lessonId, dateStr);
     return {
       lesson: {
         id: lesson.id,
@@ -72,6 +75,8 @@ export class AttendanceService {
             : null,
         };
       }),
+      dailyFactors: factors.factors,
+      factorGrades: factors.grades,
     };
   }
 
@@ -84,6 +89,7 @@ export class AttendanceService {
     this.assertTeacherAccess(user, lesson.teacherId);
     const date = parseJalali(dto.date);
     await this.assertOpenSchoolDay(date, lesson);
+    await this.grades.saveDailyForLesson(user, dto.lessonId, dto.date, dto.factorGrades ?? []);
     const savedIds: string[] = [];
     for (const item of dto.records) {
       const record = await this.prisma.attendanceRecord.upsert({

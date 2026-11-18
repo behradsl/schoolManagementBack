@@ -98,6 +98,36 @@ export function excelCellToJalaliDate(value: unknown): Date | null {
   return parseJalali(text);
 }
 
+export function jalaliMonthKey(date: Date) {
+  const info = jalaliInfo(date);
+  return `${info.year}/${String(info.month).padStart(2, '0')}`;
+}
+
+export function previousJalaliMonth(date: Date) {
+  const info = jalaliInfo(date);
+  if (info.month === 1) return `${info.year - 1}/12`;
+  return `${info.year}/${String(info.month - 1).padStart(2, '0')}`;
+}
+
+export function jalaliMonthBounds(monthKey: string) {
+  const match = monthKey.trim().match(/^(\d{4})\/(\d{1,2})$/);
+  if (!match) {
+    throw new Error(`ماه شمسی نامعتبر است: ${monthKey}`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (month < 1 || month > 12 || !jalaali.isValidJalaaliDate(year, month, 1)) {
+    throw new Error(`ماه شمسی نامعتبر است: ${monthKey}`);
+  }
+  const length = month <= 6 ? 31 : month <= 11 ? 30 : jalaali.isLeapJalaaliYear(year) ? 30 : 29;
+  const key = `${year}/${String(month).padStart(2, '0')}`;
+  return {
+    key,
+    start: parseJalali(`${year}/${month}/1`),
+    end: parseJalali(`${year}/${month}/${length}`),
+  };
+}
+
 export function cellToString(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (value instanceof Date) return formatJalali(value) ?? '';
