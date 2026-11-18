@@ -11,6 +11,7 @@ import { AuthUser } from '../common/types/auth-user';
 import { CyclesService } from '../cycles/cycles.service';
 import { cycleDayForDate, formatJalali, parseJalali } from '../common/utils/jalali';
 import { serializeStudent } from '../common/utils/serializers';
+import { compareByLastName } from '../common/utils/persian-name';
 import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
 
 @Injectable()
@@ -41,8 +42,8 @@ export class AttendanceService {
         endDate: { gte: date },
       },
       include: { student: true },
-      orderBy: { student: { lastName: 'asc' } },
     });
+    enrollments.sort((a, b) => compareByLastName(a.student, b.student));
     const records = await this.prisma.attendanceRecord.findMany({
       where: { lessonId, date },
       include: { justification: true },
