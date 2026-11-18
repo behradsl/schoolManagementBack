@@ -390,6 +390,19 @@ export class CyclesService {
       },
     });
     if (!classCycle) throw new NotFoundException('سیکل کلاس یافت نشد');
+    const [occupied, closed] = await Promise.all([
+      this.prisma.lesson.findMany({
+        where: { classCycleId: { not: id } },
+        include: {
+          teacher: true,
+          timeSlot: true,
+          classCycle: { include: { class: true, cycle: true } },
+        },
+      }),
+      this.prisma.calendarException.findMany({
+        select: { startDate: true, endDate: true },
+      }),
+    ]);
     return {
       ...classCycle,
       startDate: formatJalali(classCycle.startDate),
@@ -405,6 +418,24 @@ export class CyclesService {
           endDate: formatJalali(lesson.endDate),
           attendanceCount: lesson._count.attendances,
         })),
+      occupiedSessions: occupied.map((lesson) => ({
+        teacherId: lesson.teacherId,
+        courseName: lesson.courseName,
+        className: lesson.classCycle.class.name,
+        slotName: lesson.timeSlot.name,
+        startTime: lesson.timeSlot.startTime,
+        endTime: lesson.timeSlot.endTime,
+        cycleDay: lesson.cycleDay,
+        startDate: formatJalali(lesson.startDate),
+        endDate: formatJalali(lesson.endDate),
+        classCycleStart: formatJalali(lesson.classCycle.startDate),
+        startCycleDay: lesson.classCycle.startCycleDay,
+        dayCount: lesson.classCycle.cycle.dayCount,
+      })),
+      closedDates: closed.map((row) => ({
+        startDate: formatJalali(row.startDate),
+        endDate: formatJalali(row.endDate),
+      })),
     };
   }
 
