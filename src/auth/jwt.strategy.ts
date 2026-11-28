@@ -44,7 +44,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       where: { id: payload.sub },
     });
     if (!user) {
-      throw new UnauthorizedException('کاربر یافت نشد');
+      throw new UnauthorizedException('نشست شما منقضی شده است. لطفاً دوباره وارد شوید');
     }
     return {
       id: user.id,

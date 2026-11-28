@@ -1,0 +1,2 @@
+ALTER TABLE "GradeFactor" ADD COLUMN "onReportCard" BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE "ManagerFactor" ADD COLUMN "onReportCard" BOOLEAN NOT NULL DEFAULT false;

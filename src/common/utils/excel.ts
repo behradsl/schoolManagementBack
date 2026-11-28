@@ -6,17 +6,32 @@ export async function createWorkbookBuffer(
   headers: string[],
   rows: Array<Array<string | number | null | undefined>> = [],
 ): Promise<Buffer> {
+  return createWorkbookSheets([{ name: sheetName, headers, rows }]);
+}
+
+export async function createWorkbookSheets(
+  sheets: Array<{ name: string; headers: string[]; rows: Array<Array<string | number | null | undefined>> }>,
+): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet(sheetName);
-  sheet.columns = headers.map((header) => ({
-    header,
-    width: Math.max(18, header.length + 8),
-  }));
-  sheet.getRow(1).font = { bold: true };
-  sheet.getRow(1).alignment = { horizontal: 'right' };
-  for (const row of rows) {
-    sheet.addRow(row);
-  }
+  const used = new Set<string>();
+  const pages = sheets.length ? sheets : [{ name: 'کارنامه', headers: ['شرح'], rows: [] }];
+  pages.forEach((item, index) => {
+    let name = item.name.replace(/[\\/?*[\]:]/g, ' ').replace(/\s+/g, ' ').trim() || `برگه ${index + 1}`;
+    name = name.slice(0, 31);
+    while (used.has(name)) {
+      const suffix = ` ${used.size + 1}`;
+      name = `${name.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+    }
+    used.add(name);
+    const sheet = workbook.addWorksheet(name);
+    sheet.columns = item.headers.map((header) => ({
+      header,
+      width: Math.max(18, header.length + 8),
+    }));
+    sheet.getRow(1).font = { bold: true };
+    sheet.getRow(1).alignment = { horizontal: 'right' };
+    for (const row of item.rows) sheet.addRow(row);
+  });
   const buf = await workbook.xlsx.writeBuffer();
   return Buffer.from(buf);
 }

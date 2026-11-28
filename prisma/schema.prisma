@@ -34,6 +34,7 @@ enum CalendarExceptionType {
 enum FactorPeriod {
   DAILY
   MONTHLY
+  OCCASIONAL
 }
 
 enum FactorKind {
@@ -109,9 +110,10 @@ model Student {
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
-  classes     ClassStudent[]
-  attendances AttendanceRecord[]
-  grades      GradeEntry[]
+  classes       ClassStudent[]
+  attendances   AttendanceRecord[]
+  grades        GradeEntry[]
+  overallGrades ManagerFactorGrade[]
 }
 
 model Teacher {
@@ -143,6 +145,8 @@ model SchoolClass {
   students    ClassStudent[]
   classCycles ClassCycle[]
   gradeFactors GradeFactor[]
+  managerFactors ManagerFactor[]
+  managerOverrides ManagerFactorOverride[]
 
   @@unique([studyYearId, name])
 }
@@ -262,21 +266,124 @@ model GradeFactor {
   description String?
   period      FactorPeriod
   kind        FactorKind
-  minGrade    Decimal          @db.Decimal(6, 2)
-  maxGrade    Decimal          @db.Decimal(6, 2)
+  minGrade    Decimal?         @db.Decimal(6, 2)
+  maxGrade    Decimal?         @db.Decimal(6, 2)
   operation   FactorOperation?
   scaleToMax  Decimal?         @db.Decimal(6, 2)
   definedBy   Role
   isDefault   Boolean          @default(false)
+  onReportCard Boolean         @default(false)
+  managerFactorId String?
+  teacherCalculated Boolean     @default(false)
   createdAt   DateTime         @default(now())
   updatedAt   DateTime         @updatedAt
   class       SchoolClass      @relation(fields: [classId], references: [id], onDelete: Cascade)
+  managerFactor ManagerFactor?  @relation(fields: [managerFactorId], references: [id], onDelete: Restrict)
   sources     GradeFactorSource[] @relation("Formula")
   usedBy      GradeFactorSource[] @relation("Source")
   grades      GradeEntry[]
+  dates       FactorEventDate[]
 
   @@unique([classId, courseName, name])
   @@index([classId, courseName])
+  @@index([managerFactorId])
+}
+
+model ManagerFactor {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  description String?
+  period      FactorPeriod
+  kind        FactorKind
+  minGrade    Decimal?         @db.Decimal(6, 2)
+  maxGrade    Decimal?         @db.Decimal(6, 2)
+  operation   FactorOperation?
+  scaleToMax  Decimal?         @db.Decimal(6, 2)
+  isDefault   Boolean          @default(false)
+  onReportCard Boolean         @default(false)
+  overall     Boolean          @default(false)
+  classId     String?
+  courseName  String?
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  class       SchoolClass?     @relation(fields: [classId], references: [id], onDelete: Cascade)
+  sources     ManagerFactorSource[] @relation("ManagerFormula")
+  usedBy      ManagerFactorSource[] @relation("ManagerSource")
+  overrides   ManagerFactorOverride[]
+  overrideSources ManagerOverrideSource[]
+  instances   GradeFactor[]
+  dates       ManagerEventDate[]
+  overallGrades ManagerFactorGrade[]
+
+  @@index([classId, courseName])
+}
+
+model FactorEventDate {
+  factorId String
+  date     String
+  factor   GradeFactor @relation(fields: [factorId], references: [id], onDelete: Cascade)
+
+  @@id([factorId, date])
+}
+
+model ManagerFactorGrade {
+  id        String        @id @default(uuid())
+  factorId  String
+  studentId String
+  periodKey String
+  value     Decimal       @db.Decimal(8, 2)
+  factor    ManagerFactor @relation(fields: [factorId], references: [id], onDelete: Cascade)
+  student   Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([factorId, studentId, periodKey])
+  @@index([studentId, periodKey])
+}
+
+model ManagerEventDate {
+  factorId String
+  date     String
+  factor   ManagerFactor @relation(fields: [factorId], references: [id], onDelete: Cascade)
+
+  @@id([factorId, date])
+}
+
+model ManagerFactorSource {
+  factorId String
+  sourceId String
+  position Int
+  factor   ManagerFactor @relation("ManagerFormula", fields: [factorId], references: [id], onDelete: Cascade)
+  source   ManagerFactor @relation("ManagerSource", fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([factorId, sourceId])
+  @@unique([factorId, position])
+}
+
+model ManagerFactorOverride {
+  id              String           @id @default(uuid())
+  managerFactorId String
+  classId         String?
+  courseName      String?
+  kind            FactorKind
+  operation       FactorOperation?
+  scaleToMax      Decimal?         @db.Decimal(6, 2)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  factor          ManagerFactor    @relation(fields: [managerFactorId], references: [id], onDelete: Cascade)
+  class           SchoolClass?     @relation(fields: [classId], references: [id], onDelete: Cascade)
+  sources         ManagerOverrideSource[]
+
+  @@index([managerFactorId])
+}
+
+model ManagerOverrideSource {
+  overrideId String
+  sourceId   String
+  position   Int
+  override   ManagerFactorOverride @relation(fields: [overrideId], references: [id], onDelete: Cascade)
+  source     ManagerFactor         @relation(fields: [sourceId], references: [id], onDelete: Restrict)
+
+  @@id([overrideId, sourceId])
+  @@unique([overrideId, position])
 }
 
 model GradeFactorSource {

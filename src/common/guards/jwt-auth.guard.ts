@@ -1,7 +1,9 @@
-import { ExecutionContext, Injectable } from '@nestjs/common';
+import { ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { AuthGuard } from '@nestjs/passport';
 import { IS_PUBLIC_KEY } from '../decorators/roles.decorator';
+
+const SESSION_EXPIRED = 'نشست شما منقضی شده است. لطفاً دوباره وارد شوید';
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard('jwt') {
@@ -16,5 +18,13 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     ]);
     if (isPublic) return true;
     return super.canActivate(context);
+  }
+
+  handleRequest<TUser>(err: unknown, user: TUser): TUser {
+    if (err || !user) {
+      if (err instanceof UnauthorizedException) throw err;
+      throw new UnauthorizedException(SESSION_EXPIRED);
+    }
+    return user;
   }
 }

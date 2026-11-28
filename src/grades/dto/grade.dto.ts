@@ -6,6 +6,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   IsUUID,
   MaxLength,
   Min,
@@ -26,6 +27,11 @@ export class UpsertFactorDto {
   @IsUUID()
   classId: string;
 
+  @IsOptional()
+  @IsArray()
+  @IsUUID('4', { each: true })
+  classIds?: string[];
+
   @IsString()
   @MinLength(1)
   @MaxLength(120)
@@ -41,19 +47,27 @@ export class UpsertFactorDto {
   @MaxLength(500)
   description?: string;
 
-  @IsIn(['DAILY', 'MONTHLY'])
-  period: 'DAILY' | 'MONTHLY';
+  @IsIn(['DAILY', 'MONTHLY', 'OCCASIONAL'])
+  period: 'DAILY' | 'MONTHLY' | 'OCCASIONAL';
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  @Matches(/^\d{4}\/\d{2}\/\d{2}$/, { each: true })
+  eventDates?: string[];
 
   @IsIn(['INPUT', 'CALCULATED'])
   kind: 'INPUT' | 'CALCULATED';
 
-  @Type(() => Number)
+  @IsOptional()
+  @Transform(({ value }) => (value === null || value === undefined || value === '' ? null : Number(value)))
   @IsNumber()
-  minGrade: number;
+  minGrade?: number | null;
 
-  @Type(() => Number)
+  @IsOptional()
+  @Transform(({ value }) => (value === null || value === undefined || value === '' ? null : Number(value)))
   @IsNumber()
-  maxGrade: number;
+  maxGrade?: number | null;
 
   @IsOptional()
   @IsIn(['SUM', 'SUBTRACT', 'MULTIPLY', 'DIVIDE', 'AVERAGE', 'SCALE'])
@@ -69,6 +83,13 @@ export class UpsertFactorDto {
   @ValidateNested({ each: true })
   @Type(() => FactorSourceDto)
   sources?: FactorSourceDto[];
+}
+
+export class SetEventDatesDto {
+  @IsArray()
+  @IsString({ each: true })
+  @Matches(/^\d{4}\/\d{2}\/\d{2}$/, { each: true })
+  eventDates: string[];
 }
 
 export class GradeValueDto {

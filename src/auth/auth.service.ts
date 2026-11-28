@@ -75,7 +75,7 @@ export class AuthService {
       include: { teacher: true },
     });
     if (!user) {
-      throw new UnauthorizedException('کاربر یافت نشد');
+      throw new UnauthorizedException('نشست شما منقضی شده است. لطفاً دوباره وارد شوید');
     }
     return {
       id: user.id,

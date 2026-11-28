@@ -1,9 +1,12 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
+import { Body, Controller, Get, Put, Query, Res } from '@nestjs/common';
 import { Response } from 'express';
-import { AttendanceStatus } from '@prisma/client';
+import { AttendanceStatus, Role } from '@prisma/client';
 import { ReportsService } from './reports.service';
+import { ReportCardsService } from './report-cards.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types/auth-user';
+import { SaveReportCardFactorsDto } from './dto/report-card.dto';
 
 const STATUSES = new Set<string>(Object.values(AttendanceStatus));
 
@@ -35,7 +38,42 @@ function reportQuery(
 
 @Controller('reports')
 export class ReportsController {
-  constructor(private reportsService: ReportsService) {}
+  constructor(
+    private reportsService: ReportsService,
+    private reportCards: ReportCardsService,
+  ) {}
+
+  @Get('cards/factors')
+  @Roles(Role.ADMIN)
+  cardFactors() {
+    return this.reportCards.factors();
+  }
+
+  @Put('cards/factors')
+  @Roles(Role.ADMIN)
+  saveCardFactors(@Body() dto: SaveReportCardFactorsDto) {
+    return this.reportCards.saveFactors(dto);
+  }
+
+  @Get('cards/students')
+  @Roles(Role.ADMIN)
+  cardStudents(@Query('month') month = '', @Query('classId') classId?: string) {
+    return this.reportCards.students(month, classId || undefined);
+  }
+
+  @Get('cards/pdf')
+  @Roles(Role.ADMIN)
+  async cardPdf(
+    @Res() res: Response,
+    @Query('month') month = '',
+    @Query('classId') classId?: string,
+    @Query('studentId') studentId?: string,
+  ) {
+    const buffer = await this.reportCards.pdf(month, classId || undefined, studentId || undefined);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="report-cards.pdf"');
+    res.send(buffer);
+  }
 
   @Get('dashboard')
   dashboard(@CurrentUser() user: AuthUser) {

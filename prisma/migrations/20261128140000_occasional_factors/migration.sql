@@ -1,0 +1,1 @@
+ALTER TYPE "FactorPeriod" ADD VALUE 'OCCASIONAL';
