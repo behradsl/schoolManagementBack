@@ -27,7 +27,7 @@ COPY . .
 RUN pnpm run build
 
 COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod 755 /docker-entrypoint.sh
+RUN sed -i 's/\r$//' /docker-entrypoint.sh && chmod 755 /docker-entrypoint.sh
 
 EXPOSE 3000
 
