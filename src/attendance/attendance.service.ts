@@ -114,27 +114,9 @@ export class AttendanceService {
         await this.prisma.justification.deleteMany({
           where: { attendanceRecordId: record.id },
         });
-      } else if (item.justificationType) {
-        await this.prisma.justification.upsert({
-          where: { attendanceRecordId: record.id },
-          update: {
-            type: item.justificationType,
-            note: item.justificationNote?.trim() || null,
-          },
-          create: {
-            attendanceRecordId: record.id,
-            type: item.justificationType,
-            note: item.justificationNote?.trim() || null,
-          },
-        });
       }
     }
-    let smsResults: Array<{ studentId: string; sent: boolean; reason?: string }> =
-      [];
-    if (dto.notifySms) {
-      smsResults = await this.notifyUnjustifiedAbsences(dto.lessonId, date);
-    }
-    return { success: true, count: savedIds.length, smsResults };
+    return { success: true, count: savedIds.length };
   }
 
   async setJustification(attendanceId: string, dto: JustificationDto, user: AuthUser) {
@@ -143,7 +125,7 @@ export class AttendanceService {
       include: { lesson: true },
     });
     if (!record) throw new NotFoundException('رکورد حضور و غیاب یافت نشد');
-    this.assertTeacherAccess(user, record.lesson.teacherId);
+    this.assertManager(user);
     if (record.status === AttendanceStatus.PRESENT) {
       throw new ForbiddenException('برای وضعیت حاضر نیاز به توجیه نیست');
     }
@@ -156,6 +138,14 @@ export class AttendanceService {
         note: dto.note?.trim() || null,
       },
     });
+  }
+
+  async clearJustification(attendanceId: string, user: AuthUser) {
+    this.assertManager(user);
+    const record = await this.prisma.attendanceRecord.findUnique({ where: { id: attendanceId } });
+    if (!record) throw new NotFoundException('رکورد حضور و غیاب یافت نشد');
+    await this.prisma.justification.deleteMany({ where: { attendanceRecordId: attendanceId } });
+    return { success: true };
   }
 
   async notifyUnjustifiedAbsences(lessonId: string, date: Date) {
@@ -224,6 +214,12 @@ export class AttendanceService {
       throw new BadRequestException(
         `این درس فقط از ${formatJalali(lesson.startDate)} تا ${formatJalali(lesson.endDate)} برگزار می‌شود`,
       );
+    }
+  }
+
+  private assertManager(user: AuthUser) {
+    if (user.role !== Role.ADMIN) {
+      throw new ForbiddenException('فقط مدیر می‌تواند توجیه ثبت کند');
     }
   }
 

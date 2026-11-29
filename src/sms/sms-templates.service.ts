@@ -1,0 +1,202 @@
+import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { PrismaService } from '../prisma/prisma.service';
+import { SmsCatalogService, SmsFilter } from './sms-catalog.service';
+import { SmsService } from './sms.service';
+import { SaveSmsTemplateDto } from './dto/sms.dto';
+
+const ABSENCE_CODE = 'absence';
+const OPEN_DELIVERY = new Set(['0', '5', '8', '100', '200', '400']);
+const LOG_LIMIT = 200;
+const REFRESH_LIMIT = 40;
+const ABSENCE_BODY = 'والدین محترم دانش‌آموز {{student.firstName}} {{student.lastName}} فرزند شما در تاریخ {{date}} در مدرسه حضور نداشته است';
+
+@Injectable()
+export class SmsTemplatesService implements OnModuleInit {
+  constructor(
+    private prisma: PrismaService,
+    private catalog: SmsCatalogService,
+    private sms: SmsService,
+  ) {}
+
+  async onModuleInit() {
+    const existing = await this.prisma.smsTemplate.findUnique({ where: { code: ABSENCE_CODE } });
+    if (existing) return;
+    await this.prisma.smsTemplate.create({
+      data: {
+        code: ABSENCE_CODE,
+        name: 'پیامک غیبت',
+        rootModel: 'AttendanceRecord',
+        phonePath: 'student.fatherPhoneNumber',
+        body: ABSENCE_BODY,
+        system: true,
+      },
+    });
+  }
+
+  list() {
+    return this.prisma.smsTemplate.findMany({ orderBy: [{ system: 'desc' }, { name: 'asc' }] });
+  }
+
+  async getByCode(code: string) {
+    const template = await this.prisma.smsTemplate.findUnique({ where: { code } });
+    if (!template) throw new NotFoundException('قالب پیامک یافت نشد');
+    return template;
+  }
+
+  async create(dto: SaveSmsTemplateDto) {
+    this.catalog.assertTemplate(dto.rootModel, dto.phonePath, dto.body);
+    return this.prisma.smsTemplate.create({ data: { ...dto, system: false } });
+  }
+
+  async update(id: string, dto: SaveSmsTemplateDto) {
+    const current = await this.find(id);
+    if (current.system && dto.rootModel !== current.rootModel) {
+      throw new BadRequestException('موجودیت قالب پیش‌فرض قابل تغییر نیست');
+    }
+    this.catalog.assertTemplate(dto.rootModel, dto.phonePath, dto.body);
+    return this.prisma.smsTemplate.update({ where: { id }, data: dto });
+  }
+
+  async remove(id: string) {
+    const current = await this.find(id);
+    if (current.system) throw new BadRequestException('قالب پیش‌فرض قابل حذف نیست');
+    await this.prisma.smsTemplate.delete({ where: { id } });
+    return { success: true };
+  }
+
+  async preview(id: string, filters: SmsFilter[] = [], recordIds?: string[]) {
+    const template = await this.find(id);
+    const result = await this.catalog.collect(template.rootModel, template.phonePath, template.body, filters, recordIds);
+    return {
+      templateId: template.id,
+      capped: result.capped,
+      items: result.items.map((item) => ({
+        recordId: item.recordId,
+        phone: this.mask(item.phone),
+        text: item.text,
+        problems: item.problems,
+        skipReason: item.skipReason ?? null,
+      })),
+    };
+  }
+
+  async sendTemplate(id: string, filters: SmsFilter[] = [], recordIds?: string[]) {
+    const template = await this.find(id);
+    const result = await this.catalog.collect(template.rootModel, template.phonePath, template.body, filters, recordIds);
+    return this.deliver(template.id, result.items.map((item) => ({ ...item, recordModel: template.rootModel })));
+  }
+
+  async sendOne(phone: string, text: string) {
+    return this.deliver(null, [{ recordId: '', recordModel: null, phone, text }]);
+  }
+
+  async listMessages() {
+    const rows = await this.prisma.smsMessage.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: LOG_LIMIT,
+      include: { batch: { select: { template: { select: { name: true } } } } },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      phone: row.phone,
+      text: row.text,
+      status: row.status,
+      recId: row.recId,
+      error: row.error,
+      deliveryCode: row.deliveryCode,
+      deliveryLabel: this.sms.deliveryLabel(row.deliveryCode),
+      templateName: row.batch.template?.name ?? null,
+      createdAt: row.createdAt,
+    }));
+  }
+
+  async refreshDeliveries() {
+    const rows = await this.prisma.smsMessage.findMany({
+      where: { status: 'SENT', recId: { not: null } },
+      orderBy: { createdAt: 'desc' },
+      take: LOG_LIMIT,
+    });
+    const waiting = rows.filter((row) => /^\d{11,}$/.test(row.recId ?? '') && (row.deliveryCode == null || OPEN_DELIVERY.has(row.deliveryCode)));
+    const pending = waiting.slice(0, REFRESH_LIMIT);
+    if (!pending.length) {
+      const practice = rows.some((row) => row.status === 'SENT' && row.recId && !/^\d{11,}$/.test(row.recId));
+      const notice = !this.sms.live()
+        ? 'ارسال واقعی فعال نیست و وضعیت تحویل از ملی‌پیامک خوانده نمی‌شود'
+        : practice
+          ? 'این پیام‌ها هنگام آزمایش ارسال شده‌اند و شناسه ملی‌پیامک ندارند. ارسال بعدی قابل پیگیری است.'
+          : null;
+      return { checked: 0, updated: 0, remaining: 0, notice };
+    }
+    let checked = 0;
+    let updated = 0;
+    for (const row of pending) {
+      let result: { code: string | null; accountError?: string };
+      try {
+        result = await this.sms.delivery(row.recId ?? '');
+      } catch {
+        return { checked, updated, remaining: pending.length - checked, notice: 'ارتباط با سامانه پیامک برقرار نشد' };
+      }
+      if (result.accountError) {
+        const notice = result.accountError === 'console'
+          ? 'ارسال واقعی فعال نیست و وضعیت تحویل از ملی‌پیامک خوانده نمی‌شود'
+          : result.accountError;
+        return { checked, updated, remaining: pending.length - checked, notice };
+      }
+      checked += 1;
+      if (result.code !== row.deliveryCode) updated += 1;
+      await this.prisma.smsMessage.update({
+        where: { id: row.id },
+        data: { deliveryCode: result.code, deliveryCheckedAt: new Date() },
+      });
+    }
+    const remaining = waiting.length - checked;
+    return { checked, updated, remaining: Math.max(0, remaining), notice: null };
+  }
+
+  private async deliver(
+    templateId: string | null,
+    items: Array<{ recordId: string; recordModel: string | null; phone: string; text: string; skipReason?: string }>,
+  ) {
+    let sent = 0;
+    let failed = 0;
+    let skipped = 0;
+    const pending = items.filter((item) => {
+      if (item.skipReason || !item.phone) {
+        skipped += 1;
+        return false;
+      }
+      return true;
+    });
+    if (!pending.length) return { batchId: null, sent, failed, skipped };
+    const batch = await this.prisma.smsBatch.create({ data: { templateId } });
+    for (const item of pending) {
+      const result = await this.sms.send(item.phone, item.text);
+      if (result.sent) sent += 1;
+      else failed += 1;
+      await this.prisma.smsMessage.create({
+        data: {
+          batchId: batch.id,
+          recordModel: item.recordModel,
+          recordId: item.recordId || null,
+          phone: this.mask(item.phone),
+          text: item.text,
+          status: result.sent ? 'SENT' : 'FAILED',
+          recId: result.recId ?? null,
+          error: result.reason ?? null,
+        },
+      });
+    }
+    return { batchId: batch.id, sent, failed, skipped };
+  }
+
+  private mask(phone: string) {
+    if (!phone) return '';
+    return phone.replace(/\d(?=\d{4})/g, '*');
+  }
+
+  private async find(id: string) {
+    const template = await this.prisma.smsTemplate.findUnique({ where: { id } });
+    if (!template) throw new NotFoundException('قالب پیامک یافت نشد');
+    return template;
+  }
+}

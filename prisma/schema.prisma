@@ -427,3 +427,44 @@ model Justification {
   updatedAt          DateTime           @updatedAt
   attendanceRecord   AttendanceRecord   @relation(fields: [attendanceRecordId], references: [id], onDelete: Cascade)
 }
+
+model SmsTemplate {
+  id        String     @id @default(uuid())
+  code      String?    @unique
+  name      String
+  rootModel String
+  phonePath String
+  body      String
+  system    Boolean    @default(false)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  batches   SmsBatch[]
+}
+
+model SmsBatch {
+  id         String       @id @default(uuid())
+  templateId String?
+  template   SmsTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  createdAt  DateTime     @default(now())
+  messages   SmsMessage[]
+
+  @@index([templateId])
+}
+
+model SmsMessage {
+  id          String   @id @default(uuid())
+  batchId     String
+  batch       SmsBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  recordModel String?
+  recordId    String?
+  phone       String
+  text        String
+  status             String
+  recId              String?
+  error              String?
+  deliveryCode       String?
+  deliveryCheckedAt  DateTime?
+  createdAt          DateTime @default(now())
+
+  @@index([batchId])
+}

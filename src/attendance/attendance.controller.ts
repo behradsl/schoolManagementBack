@@ -1,7 +1,9 @@
-import { Body, Controller, Get, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { Role } from '@prisma/client';
 import { AttendanceService } from './attendance.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
+import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types/auth-user';
 import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
 
@@ -24,6 +26,7 @@ export class AttendanceController {
     return this.attendanceService.save(dto, user);
   }
 
+  @Roles(Role.ADMIN)
   @Post(':id/justification')
   setJustification(
     @CurrentUser() user: AuthUser,
@@ -31,5 +34,11 @@ export class AttendanceController {
     @Body() dto: JustificationDto,
   ) {
     return this.attendanceService.setJustification(id, dto, user);
+  }
+
+  @Roles(Role.ADMIN)
+  @Delete(':id/justification')
+  clearJustification(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.attendanceService.clearJustification(id, user);
   }
 }
