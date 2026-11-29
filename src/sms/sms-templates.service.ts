@@ -185,6 +185,12 @@ export class SmsTemplatesService implements OnModuleInit {
           error: result.reason ?? null,
         },
       });
+      if (result.sent && item.recordModel === 'AttendanceRecord' && item.recordId) {
+        await this.prisma.attendanceRecord.updateMany({
+          where: { id: item.recordId, status: 'ABSENT' },
+          data: { smsNotifiedAt: new Date(), informedAt: new Date(), informedChannel: 'SMS' },
+        });
+      }
     }
     return { batchId: batch.id, sent, failed, skipped };
   }

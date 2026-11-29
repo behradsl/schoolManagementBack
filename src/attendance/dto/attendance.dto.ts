@@ -49,6 +49,12 @@ export class SaveAttendanceDto {
   factorGrades?: DailyGradeDto[];
 }
 
+export class InformCallDto {
+  @IsOptional()
+  @IsString()
+  note?: string;
+}
+
 export class JustificationDto {
   @IsEnum(JustificationType)
   type: JustificationType;

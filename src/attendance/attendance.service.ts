@@ -114,6 +114,10 @@ export class AttendanceService {
         await this.prisma.justification.deleteMany({
           where: { attendanceRecordId: record.id },
         });
+        await this.prisma.attendanceRecord.update({
+          where: { id: record.id },
+          data: { smsNotifiedAt: null, informedAt: null, informedChannel: null, informedNote: null },
+        });
       }
     }
     return { success: true, count: savedIds.length };
@@ -148,6 +152,37 @@ export class AttendanceService {
     return { success: true };
   }
 
+  async markCalled(attendanceId: string, note: string | undefined, user: AuthUser) {
+    this.assertManager(user);
+    const record = await this.findAbsence(attendanceId);
+    return this.prisma.attendanceRecord.update({
+      where: { id: record.id },
+      data: {
+        informedAt: new Date(),
+        informedChannel: 'CALL',
+        informedNote: note?.trim() || null,
+      },
+    });
+  }
+
+  async clearInformed(attendanceId: string, user: AuthUser) {
+    this.assertManager(user);
+    const record = await this.findAbsence(attendanceId);
+    return this.prisma.attendanceRecord.update({
+      where: { id: record.id },
+      data: { smsNotifiedAt: null, informedAt: null, informedChannel: null, informedNote: null },
+    });
+  }
+
+  private async findAbsence(attendanceId: string) {
+    const record = await this.prisma.attendanceRecord.findUnique({ where: { id: attendanceId } });
+    if (!record) throw new NotFoundException('رکورد حضور و غیاب یافت نشد');
+    if (record.status !== AttendanceStatus.ABSENT) {
+      throw new BadRequestException('فقط غیبت را می‌توان به ولی اطلاع داد');
+    }
+    return record;
+  }
+
   async notifyUnjustifiedAbsences(lessonId: string, date: Date) {
     const records = await this.prisma.attendanceRecord.findMany({
       where: {
@@ -174,7 +209,7 @@ export class AttendanceService {
       if (result.sent) {
         await this.prisma.attendanceRecord.update({
           where: { id: record.id },
-          data: { smsNotifiedAt: new Date() },
+          data: { smsNotifiedAt: new Date(), informedAt: new Date(), informedChannel: 'SMS' },
         });
       }
       results.push({ studentId: record.studentId, ...result });

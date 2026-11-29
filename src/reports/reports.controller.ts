@@ -21,8 +21,13 @@ function reportQuery(
     courseName?: string;
     timeSlotName?: string;
     status?: string;
+    justified?: string;
+    informed?: string;
   },
 ) {
+  const flag = (value?: string): 'true' | 'false' | undefined => (
+    value === 'true' || value === 'false' ? value : undefined
+  );
   return {
     from: query.from,
     to: query.to,
@@ -32,6 +37,8 @@ function reportQuery(
     courseName: query.courseName,
     timeSlotName: query.timeSlotName,
     status: query.status && STATUSES.has(query.status) ? (query.status as AttendanceStatus) : undefined,
+    justified: flag(query.justified),
+    informed: flag(query.informed),
     user,
   };
 }
@@ -96,6 +103,8 @@ export class ReportsController {
     @Query('courseName') courseName?: string,
     @Query('timeSlotName') timeSlotName?: string,
     @Query('status') status?: string,
+    @Query('justified') justified?: string,
+    @Query('informed') informed?: string,
   ) {
     return this.reportsService.attendance(
       reportQuery(user, {
@@ -107,6 +116,8 @@ export class ReportsController {
         courseName,
         timeSlotName,
         status,
+        justified,
+        informed,
       }),
     );
   }
@@ -123,6 +134,8 @@ export class ReportsController {
     @Query('courseName') courseName?: string,
     @Query('timeSlotName') timeSlotName?: string,
     @Query('status') status?: string,
+    @Query('justified') justified?: string,
+    @Query('informed') informed?: string,
   ) {
     const buffer = await this.reportsService.attendanceExcel(
       reportQuery(user, {
@@ -134,6 +147,8 @@ export class ReportsController {
         courseName,
         timeSlotName,
         status,
+        justified,
+        informed,
       }),
     );
     res.setHeader(
@@ -159,6 +174,8 @@ export class ReportsController {
     @Query('courseName') courseName?: string,
     @Query('timeSlotName') timeSlotName?: string,
     @Query('status') status?: string,
+    @Query('justified') justified?: string,
+    @Query('informed') informed?: string,
   ) {
     const buffer = await this.reportsService.attendancePdf(
       reportQuery(user, {
@@ -170,6 +187,8 @@ export class ReportsController {
         courseName,
         timeSlotName,
         status,
+        justified,
+        informed,
       }),
     );
     res.setHeader('Content-Type', 'application/pdf');

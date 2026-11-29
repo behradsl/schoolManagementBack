@@ -142,7 +142,11 @@ export class SmsCatalogService {
     const ids = [...new Set((recordIds ?? []).map((id) => id.trim()).filter(Boolean))];
     const idName = this.idName(rootModel);
     if (ids.length && !idName) throw new BadRequestException('این موجودیت فهرست شناسه ندارد');
-    const include = this.includeFor(rootModel, [phonePath, ...tokenPaths, ...filters.map((filter) => filter.path)]);
+    const include = this.includeFor(rootModel, [
+      phonePath,
+      ...tokenPaths,
+      ...filters.filter((filter) => !this.attendanceFlag(rootModel, filter)).map((filter) => filter.path),
+    ]);
     const where = this.whereFor(rootModel, filters, ids, idName);
     const delegateName = rootModel.charAt(0).toLowerCase() + rootModel.slice(1);
     const delegate = (this.prisma as unknown as Record<string, { findMany: (args: unknown) => Promise<Array<Record<string, unknown>>> }>)[delegateName];
@@ -247,6 +251,12 @@ export class SmsCatalogService {
   private whereFor(root: string, filters: SmsFilter[], ids: string[], idName: string | null) {
     const where: Record<string, unknown> = {};
     for (const filter of filters) {
+      if (this.attendanceFlag(root, filter)) {
+        const yes = filter.value.trim() === 'true';
+        if (filter.path === 'justified') where.justification = yes ? { isNot: null } : { is: null };
+        else where.informedAt = yes ? { not: null } : null;
+        continue;
+      }
       const resolved = this.walk(root, filter.path);
       const leaf = resolved[resolved.length - 1];
       this.assign(where, filter.path.split('.'), this.condition(leaf, filter));
@@ -331,7 +341,17 @@ export class SmsCatalogService {
     return Object.keys(result).length ? result : undefined;
   }
 
+  private attendanceFlag(root: string, filter: SmsFilter) {
+    return root === 'AttendanceRecord' && (filter.path === 'justified' || filter.path === 'informed');
+  }
+
   private assertFilter(root: string, filter: SmsFilter) {
+    if (this.attendanceFlag(root, filter)) {
+      if (filter.op !== 'eq' || !['true', 'false'].includes(filter.value.trim())) {
+        throw new BadRequestException('فیلتر نامعتبر است');
+      }
+      return;
+    }
     const resolved = this.walk(root, filter.path);
     const leaf = resolved[resolved.length - 1];
     if (leaf.kind === 'relation') throw new BadRequestException('فیلتر باید روی یک فیلد باشد');

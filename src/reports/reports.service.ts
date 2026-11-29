@@ -103,6 +103,8 @@ export class ReportsService {
     courseName?: string;
     timeSlotName?: string;
     status?: AttendanceStatus;
+    justified?: 'true' | 'false';
+    informed?: 'true' | 'false';
     user: AuthUser;
   }) {
     const where: Prisma.AttendanceRecordWhereInput = {};
@@ -113,6 +115,11 @@ export class ReportsService {
     }
     if (params.studentId) where.studentId = params.studentId;
     if (params.status) where.status = params.status;
+    if (params.justified === 'false' && !params.status) where.status = { not: AttendanceStatus.PRESENT };
+    if (params.justified === 'true') where.justification = { isNot: null };
+    if (params.justified === 'false') where.justification = { is: null };
+    if (params.informed === 'true') where.informedAt = { not: null };
+    if (params.informed === 'false') where.informedAt = null;
     where.lesson = {};
     if (params.courseName) {
       where.lesson.courseName = { contains: params.courseName, mode: 'insensitive' };
@@ -161,6 +168,19 @@ export class ReportsService {
             typeLabel: JUST_FA[row.justification.type],
           }
         : null,
+      justificationLabel: row.status === 'PRESENT'
+        ? '—'
+        : row.justification ? JUST_FA[row.justification.type] : 'توجیه‌نشده',
+      informed: row.informedAt
+        ? { channel: row.informedChannel, note: row.informedNote }
+        : null,
+      informedLabel: row.status !== 'ABSENT'
+        ? '—'
+        : row.informedChannel === 'CALL'
+          ? 'تماس'
+          : row.informedChannel === 'SMS'
+            ? 'پیامک'
+            : 'اطلاع داده نشده',
     }));
     const summary = {
       total: mapped.length,
@@ -169,6 +189,7 @@ export class ReportsService {
       delay: mapped.filter((r) => r.status === 'DELAY').length,
       rush: mapped.filter((r) => r.status === 'RUSH').length,
       justified: mapped.filter((r) => r.justification).length,
+      informed: mapped.filter((r) => r.informed).length,
     };
     return { summary, rows: mapped };
   }
@@ -186,6 +207,7 @@ export class ReportsService {
       'ساعت آموزشی',
       'وضعیت',
       'توجیه',
+      'اطلاع به ولی',
     ];
     const rows = data.rows.map((r) => [
       r.date,
@@ -197,7 +219,8 @@ export class ReportsService {
       `${r.teacher.firstName} ${r.teacher.lastName}`,
       `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`,
       r.statusLabel,
-      r.justification?.typeLabel ?? '',
+      r.justificationLabel,
+      r.informedLabel,
     ]);
     const absence = params.status === AttendanceStatus.ABSENT;
     return createWorkbookBuffer(
@@ -212,13 +235,14 @@ export class ReportsService {
     const range = [params.from, params.to].filter(Boolean).join(' تا ') || 'همه تاریخ‌ها';
     const slot = params.timeSlotName ? ` | ساعت: ${params.timeSlotName}` : '';
     const absence = params.status === AttendanceStatus.ABSENT;
-    const unjustified = data.rows.filter((r) => !r.justification).length;
+    const unjustified = data.rows.filter((r) => r.status === 'ABSENT' && !r.justification).length;
+    const uninformed = data.rows.filter((r) => r.status === 'ABSENT' && !r.informed).length;
     return buildPersianPdf({
       title: absence ? 'گزارش غیبت دانش‌آموزان' : 'گزارش حضور و غیاب دانش‌آموزان',
       subtitle: absence
-        ? `بازه: ${range}${slot} | غایب: ${data.summary.absent} | موجه: ${data.summary.justified} | غیرموجه: ${unjustified}`
+        ? `بازه: ${range}${slot} | غایب: ${data.summary.absent} | توجیه‌شده: ${data.summary.justified} | توجیه‌نشده: ${unjustified} | اطلاع داده شده: ${data.summary.informed} | اطلاع داده نشده: ${uninformed}`
         : `بازه: ${range}${slot} | کل: ${data.summary.total} | حاضر: ${data.summary.present} | غایب: ${data.summary.absent} | تأخیر: ${data.summary.delay} | تعجیل: ${data.summary.rush}`,
-      headers: ['تاریخ', 'دانش‌آموز', 'کلاس', 'درس', 'دبیر', 'ساعت', 'وضعیت', 'توجیه'],
+      headers: ['تاریخ', 'دانش‌آموز', 'کلاس', 'درس', 'دبیر', 'ساعت', 'وضعیت', 'توجیه', 'اطلاع'],
       rows: data.rows.map((r) => [
         r.date ?? '',
         `${r.student.firstName} ${r.student.lastName}`,
@@ -227,7 +251,8 @@ export class ReportsService {
         `${r.teacher.firstName} ${r.teacher.lastName}`,
         `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`,
         r.statusLabel,
-        r.justification?.typeLabel ?? '-',
+        r.justificationLabel,
+        r.informedLabel,
       ]),
     });
   }

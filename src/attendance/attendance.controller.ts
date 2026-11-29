@@ -5,7 +5,7 @@ import { AttendanceService } from './attendance.service';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { AuthUser } from '../common/types/auth-user';
-import { JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
+import { InformCallDto, JustificationDto, SaveAttendanceDto } from './dto/attendance.dto';
 
 @Controller('attendance')
 export class AttendanceController {
@@ -40,5 +40,21 @@ export class AttendanceController {
   @Delete(':id/justification')
   clearJustification(@CurrentUser() user: AuthUser, @Param('id') id: string) {
     return this.attendanceService.clearJustification(id, user);
+  }
+
+  @Roles(Role.ADMIN)
+  @Post(':id/inform')
+  markCalled(
+    @CurrentUser() user: AuthUser,
+    @Param('id') id: string,
+    @Body() dto: InformCallDto,
+  ) {
+    return this.attendanceService.markCalled(id, dto.note, user);
+  }
+
+  @Roles(Role.ADMIN)
+  @Delete(':id/inform')
+  clearInformed(@CurrentUser() user: AuthUser, @Param('id') id: string) {
+    return this.attendanceService.clearInformed(id, user);
   }
 }
