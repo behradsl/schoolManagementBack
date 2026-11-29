@@ -1,14 +1,18 @@
-import { IsOptional, IsString } from 'class-validator';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class CreateClassDto {
   @IsString()
+  @MinLength(1)
+  @MaxLength(80)
   name: string;
 
   @IsString()
-  fieldOfStudy: string;
+  @MinLength(1)
+  gradeId: string;
 
+  @IsOptional()
   @IsString()
-  level: string;
+  fieldId?: string;
 
   @IsString()
   studyYearId: string;

@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AddStudentDto, CreateClassDto, UpdateClassDto } from './dto/class.dto';
 import { StudentsService } from '../students/students.service';
 import { SchoolService } from '../school/school.service';
+import { EducationService } from '../education/education.service';
 import { serializeStudent, STUDENT_FIELD_ALIASES } from '../common/utils/serializers';
 import {
   createWorkbookBuffer,
@@ -30,6 +31,7 @@ export class ClassesService {
     private prisma: PrismaService,
     private studentsService: StudentsService,
     private schoolService: SchoolService,
+    private education: EducationService,
   ) {}
 
   async findAll(search: string | undefined, user: AuthUser) {
@@ -57,6 +59,8 @@ export class ClassesService {
       include: {
         _count: { select: { students: true } },
         studyYear: true,
+        grade: { include: { stage: true } },
+        field: { include: { branch: true } },
       },
       orderBy: [{ studyYear: { startDate: 'desc' } }, { name: 'asc' }],
     });
@@ -73,6 +77,8 @@ export class ClassesService {
           orderBy: { startDate: 'desc' },
         },
         studyYear: true,
+        grade: { include: { stage: true } },
+        field: { include: { branch: true } },
         _count: { select: { students: true } },
       },
     });
@@ -95,16 +101,19 @@ export class ClassesService {
   async create(dto: CreateClassDto) {
     const school = await this.schoolService.ensureSchool();
     const studyYear = await this.ensureStudyYear(dto.studyYearId);
+    const placement = await this.education.placementFor(dto.gradeId, dto.fieldId);
     return this.serializeClass(
       await this.prisma.schoolClass.create({
         data: {
           schoolId: school.id,
           studyYearId: studyYear.id,
           name: dto.name.trim(),
-          fieldOfStudy: dto.fieldOfStudy.trim(),
-          level: dto.level.trim(),
+          gradeId: placement.gradeId,
+          fieldId: placement.fieldId,
+          fieldOfStudy: placement.fieldOfStudy,
+          level: placement.level,
         },
-        include: { studyYear: true, _count: { select: { students: true } } },
+        include: this.classInclude(),
       }),
     );
   }
@@ -138,16 +147,19 @@ export class ClassesService {
         );
       }
     }
+    const placement = await this.education.placementFor(dto.gradeId, dto.fieldId);
     return this.serializeClass(
       await this.prisma.schoolClass.update({
         where: { id },
         data: {
           studyYearId: studyYear.id,
           name: dto.name.trim(),
-          fieldOfStudy: dto.fieldOfStudy.trim(),
-          level: dto.level.trim(),
+          gradeId: placement.gradeId,
+          fieldId: placement.fieldId,
+          fieldOfStudy: placement.fieldOfStudy,
+          level: placement.level,
         },
-        include: { studyYear: true, _count: { select: { students: true } } },
+        include: this.classInclude(),
       }),
     );
   }
@@ -264,17 +276,34 @@ export class ClassesService {
     return { ...result, enrolled };
   }
 
+  private classInclude() {
+    return {
+      studyYear: true,
+      grade: { include: { stage: true } },
+      field: { include: { branch: true } },
+      _count: { select: { students: true } },
+    } as const;
+  }
+
   private serializeClass(row: {
     id: string;
     name: string;
     fieldOfStudy: string;
     level: string;
+    gradeId?: string | null;
+    fieldId?: string | null;
     studyYearId: string;
+    grade?: { name: string; stage: { name: string } } | null;
+    field?: { name: string; branch: { name: string } } | null;
     studyYear?: { id: string; name: string; startDate: Date; endDate: Date };
     _count?: { students: number };
   }) {
+    const { grade, field, ...rest } = row;
     return {
-      ...row,
+      ...rest,
+      stageName: grade?.stage.name ?? null,
+      gradeName: grade?.name ?? null,
+      fieldName: field?.name ?? null,
       studyingYearName: row.studyYear?.name,
       studyYear: row.studyYear
         ? {

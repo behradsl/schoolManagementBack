@@ -1,4 +1,4 @@
-import { IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 
 export class CreateStudentDto {
   @IsString()
@@ -72,6 +72,14 @@ export class CreateStudentDto {
   @IsOptional()
   @IsString()
   guardianRelation?: string;
+
+  @IsString()
+  @MinLength(1)
+  gradeId: string;
+
+  @IsOptional()
+  @IsString()
+  fieldId?: string;
 }
 
 export class UpdateStudentDto extends CreateStudentDto {}

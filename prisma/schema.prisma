@@ -75,6 +75,8 @@ model School {
   updatedAt  DateTime    @updatedAt
   studyYears StudyYear[]
   classes    SchoolClass[]
+  gradeOfferings SchoolGradeOffering[]
+  fieldOfferings SchoolFieldOffering[]
 }
 
 model StudyYear {
@@ -112,13 +114,20 @@ model Student {
   guardianPhone     String?
   guardianAddress   String?
   guardianRelation  String?
+  gradeId           String?
+  fieldId           String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
+  grade         EducationGrade? @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  field         EducationField? @relation(fields: [fieldId], references: [id], onDelete: Restrict)
   classes       ClassStudent[]
   attendances   AttendanceRecord[]
   grades        GradeEntry[]
   overallGrades ManagerFactorGrade[]
+
+  @@index([gradeId])
+  @@index([fieldId])
 }
 
 model Teacher {
@@ -142,9 +151,13 @@ model SchoolClass {
   name         String
   fieldOfStudy String
   level        String
+  gradeId      String?
+  fieldId      String?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  grade       EducationGrade? @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+  field       EducationField? @relation(fields: [fieldId], references: [id], onDelete: Restrict)
   school      School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   studyYear   StudyYear      @relation(fields: [studyYearId], references: [id], onDelete: Restrict)
   students    ClassStudent[]
@@ -154,6 +167,83 @@ model SchoolClass {
   managerOverrides ManagerFactorOverride[]
 
   @@unique([studyYearId, name])
+  @@index([gradeId])
+  @@index([fieldId])
+}
+
+// National 6-3-3 structure. Rows are reference data, not records a school edits.
+model EducationStage {
+  id     String           @id
+  name   String
+  order  Int
+  grades EducationGrade[]
+}
+
+model EducationGrade {
+  id         String                @id
+  stageId    String
+  name       String
+  order      Int
+  needsField Boolean
+  stage      EducationStage        @relation(fields: [stageId], references: [id], onDelete: Restrict)
+  offerings  SchoolGradeOffering[]
+  students   Student[]
+  classes    SchoolClass[]
+
+  @@unique([stageId, order])
+}
+
+model EducationBranch {
+  id     String                @id
+  name   String
+  order  Int
+  note   String?
+  groups EducationFieldGroup[]
+  fields EducationField[]
+}
+
+model EducationFieldGroup {
+  id       String           @id
+  branchId String
+  name     String
+  order    Int
+  branch   EducationBranch  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  fields   EducationField[]
+
+  @@unique([branchId, order])
+}
+
+model EducationField {
+  id        String                @id
+  branchId  String
+  groupId   String?
+  name      String
+  order     Int
+  branch    EducationBranch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  group     EducationFieldGroup?  @relation(fields: [groupId], references: [id], onDelete: Restrict)
+  offerings SchoolFieldOffering[]
+  students  Student[]
+  classes   SchoolClass[]
+
+  @@index([branchId, order])
+}
+
+model SchoolGradeOffering {
+  schoolId String
+  gradeId  String
+  school   School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  grade    EducationGrade @relation(fields: [gradeId], references: [id], onDelete: Restrict)
+
+  @@id([schoolId, gradeId])
+}
+
+model SchoolFieldOffering {
+  schoolId String
+  fieldId  String
+  school   School         @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  field    EducationField @relation(fields: [fieldId], references: [id], onDelete: Restrict)
+
+  @@id([schoolId, fieldId])
 }
 
 model ClassStudent {

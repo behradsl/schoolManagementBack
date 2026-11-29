@@ -15,6 +15,7 @@ import {
 } from '../common/utils/excel';
 import { excelCellToJalaliDate, formatJalali, tryParseJalali } from '../common/utils/jalali';
 import { serializeStudent, STUDENT_FIELD_ALIASES } from '../common/utils/serializers';
+import { EducationService } from '../education/education.service';
 
 function emptyToNull(value?: string) {
   const t = value?.trim();
@@ -23,7 +24,10 @@ function emptyToNull(value?: string) {
 
 @Injectable()
 export class StudentsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    private education: EducationService,
+  ) {}
 
   private dataFromDto(dto: CreateStudentDto | UpdateStudentDto) {
     return {
@@ -62,19 +66,24 @@ export class StudentsService {
       : {};
     const students = await this.prisma.student.findMany({
       where,
+      include: { grade: { include: { stage: true } }, field: true },
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
     });
-    return students.map(serializeStudent);
+    return students.map((student) => this.present(student));
   }
 
   async findOne(id: string) {
     const student = await this.prisma.student.findUnique({
       where: { id },
-      include: { classes: { include: { class: true } } },
+      include: {
+        classes: { include: { class: true } },
+        grade: { include: { stage: true } },
+        field: true,
+      },
     });
     if (!student) throw new NotFoundException('دانش‌آموز یافت نشد');
     return {
-      ...serializeStudent(student),
+      ...this.present(student),
       classes: student.classes.map((c) => c.class),
     };
   }
@@ -83,8 +92,12 @@ export class StudentsService {
     const nationalCode = dto.nationalCode.trim();
     const exists = await this.prisma.student.findUnique({ where: { nationalCode } });
     if (exists) throw new ConflictException('دانش‌آموز با این کد ملی قبلا ثبت شده است');
-    const student = await this.prisma.student.create({ data: this.dataFromDto(dto) });
-    return serializeStudent(student);
+    const placement = await this.education.placementFor(dto.gradeId, dto.fieldId);
+    const student = await this.prisma.student.create({
+      data: { ...this.dataFromDto(dto), gradeId: placement.gradeId, fieldId: placement.fieldId },
+      include: { grade: { include: { stage: true } }, field: true },
+    });
+    return this.present(student);
   }
 
   async update(id: string, dto: UpdateStudentDto) {
@@ -96,11 +109,26 @@ export class StudentsService {
       });
       if (exists) throw new ConflictException('دانش‌آموز با این کد ملی قبلا ثبت شده است');
     }
+    const placement = await this.education.placementFor(dto.gradeId, dto.fieldId);
     const updated = await this.prisma.student.update({
       where: { id },
-      data: this.dataFromDto(dto),
+      data: { ...this.dataFromDto(dto), gradeId: placement.gradeId, fieldId: placement.fieldId },
+      include: { grade: { include: { stage: true } }, field: true },
     });
-    return serializeStudent(updated);
+    return this.present(updated);
+  }
+
+  private present(student: {
+    grade?: { name: string; stage: { name: string } } | null;
+    field?: { name: string } | null;
+  } & Parameters<typeof serializeStudent>[0]) {
+    const { grade, field, ...row } = student;
+    return {
+      ...serializeStudent(row),
+      stageName: grade?.stage.name ?? null,
+      gradeName: grade?.name ?? null,
+      fieldName: field?.name ?? null,
+    };
   }
 
   async remove(id: string) {

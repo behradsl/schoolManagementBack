@@ -1,12 +1,34 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Put } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { SchoolService } from './school.service';
-import { CreateStudyYearDto, UpdateSchoolDto, UpdateStudyYearDto } from './dto/school.dto';
+import { EducationService } from '../education/education.service';
+import { CreateStudyYearDto, UpdateEducationOfferingsDto, UpdateSchoolDto, UpdateStudyYearDto } from './dto/school.dto';
 import { Public, Roles } from '../common/decorators/roles.decorator';
 
 @Controller()
 export class SchoolController {
-  constructor(private schoolService: SchoolService) {}
+  constructor(
+    private schoolService: SchoolService,
+    private educationService: EducationService,
+  ) {}
+
+  @Roles(Role.ADMIN)
+  @Get('school/education')
+  educationCatalog() {
+    return this.educationService.catalog();
+  }
+
+  @Roles(Role.ADMIN)
+  @Get('school/education/options')
+  educationOptions() {
+    return this.educationService.options();
+  }
+
+  @Roles(Role.ADMIN)
+  @Put('school/education')
+  saveEducation(@Body() dto: UpdateEducationOfferingsDto) {
+    return this.educationService.saveOfferings(dto.gradeIds, dto.fieldIds);
+  }
 
   @Public()
   @Get('school')

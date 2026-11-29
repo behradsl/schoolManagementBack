@@ -1,4 +1,4 @@
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
 export class UpdateSchoolDto {
   @IsString()
@@ -26,3 +26,15 @@ export class CreateStudyYearDto {
 }
 
 export class UpdateStudyYearDto extends CreateStudyYearDto {}
+
+export class UpdateEducationOfferingsDto {
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  gradeIds: string[];
+
+  @IsArray()
+  @ArrayMaxSize(80)
+  @IsString({ each: true })
+  fieldIds: string[];
+}
