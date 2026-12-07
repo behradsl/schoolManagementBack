@@ -29,6 +29,7 @@ export type SmsPreviewProblem = { path: string | null; message: string };
 
 export type SmsPreviewItem = {
   recordId: string;
+  recordIds?: string[];
   phone: string;
   text: string;
   problems: SmsPreviewProblem[];
@@ -133,7 +134,7 @@ export class SmsCatalogService {
     };
   }
 
-  collect(rootModel: string, phonePath: string, body: string, filters: SmsFilter[] = [], recordIds?: string[]) {
+  collect(rootModel: string, phonePath: string, body: string, filters: SmsFilter[] = [], recordIds?: string[], take = MAX_ROWS) {
     this.assertModel(rootModel);
     const tokenPaths = this.tokens(body);
     this.assertScalarPath(rootModel, phonePath);
@@ -151,15 +152,16 @@ export class SmsCatalogService {
     const delegateName = rootModel.charAt(0).toLowerCase() + rootModel.slice(1);
     const delegate = (this.prisma as unknown as Record<string, { findMany: (args: unknown) => Promise<Array<Record<string, unknown>>> }>)[delegateName];
     if (!delegate?.findMany) throw new BadRequestException('موجودیت پیامک یافت نشد');
+    const limit = Math.min(Math.max(take, 1), 2000);
     const orderBy = this.orderFor(rootModel);
     return delegate.findMany({
       where,
       include,
-      take: MAX_ROWS + 1,
+      take: limit + 1,
       ...(orderBy ? { orderBy } : {}),
     }).then((rows) => {
-      const capped = rows.length > MAX_ROWS;
-      const items = rows.slice(0, MAX_ROWS).map((row) => this.previewRow(row, rootModel, idName, phonePath, body));
+      const capped = rows.length > limit;
+      const items = rows.slice(0, limit).map((row) => this.previewRow(row, rootModel, idName, phonePath, body));
       return { capped, items };
     });
   }
