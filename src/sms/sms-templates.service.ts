@@ -5,6 +5,8 @@ import { SmsService } from './sms.service';
 import { SaveSmsTemplateDto } from './dto/sms.dto';
 
 const ABSENCE_CODE = 'absence';
+const MESSAGE_LIMIT = 200;
+const ABSENCE_SCAN = 1000;
 const OPEN_DELIVERY = new Set(['0', '5', '8', '100', '200', '400']);
 const LOG_LIMIT = 200;
 const REFRESH_LIMIT = 40;
@@ -66,12 +68,13 @@ export class SmsTemplatesService implements OnModuleInit {
 
   async preview(id: string, filters: SmsFilter[] = [], recordIds?: string[]) {
     const template = await this.find(id);
-    const result = await this.catalog.collect(template.rootModel, template.phonePath, template.body, filters, recordIds);
+    const result = await this.collectTemplate(template, filters, recordIds);
     return {
       templateId: template.id,
       capped: result.capped,
       items: result.items.map((item) => ({
         recordId: item.recordId,
+        recordIds: item.recordIds ?? (item.recordId ? [item.recordId] : []),
         phone: this.mask(item.phone),
         text: item.text,
         problems: item.problems,
@@ -82,7 +85,7 @@ export class SmsTemplatesService implements OnModuleInit {
 
   async sendTemplate(id: string, filters: SmsFilter[] = [], recordIds?: string[]) {
     const template = await this.find(id);
-    const result = await this.catalog.collect(template.rootModel, template.phonePath, template.body, filters, recordIds);
+    const result = await this.collectTemplate(template, filters, recordIds);
     return this.deliver(template.id, result.items.map((item) => ({ ...item, recordModel: template.rootModel })));
   }
 
@@ -155,7 +158,7 @@ export class SmsTemplatesService implements OnModuleInit {
 
   private async deliver(
     templateId: string | null,
-    items: Array<{ recordId: string; recordModel: string | null; phone: string; text: string; skipReason?: string }>,
+    items: Array<{ recordId: string; recordIds?: string[]; recordModel: string | null; phone: string; text: string; skipReason?: string }>,
   ) {
     let sent = 0;
     let failed = 0;
@@ -185,14 +188,64 @@ export class SmsTemplatesService implements OnModuleInit {
           error: result.reason ?? null,
         },
       });
-      if (result.sent && item.recordModel === 'AttendanceRecord' && item.recordId) {
+      const recordIds = (item.recordIds?.length ? item.recordIds : [item.recordId]).filter(Boolean);
+      if (result.sent && item.recordModel === 'AttendanceRecord' && recordIds.length) {
         await this.prisma.attendanceRecord.updateMany({
-          where: { id: item.recordId, status: 'ABSENT' },
+          where: { id: { in: recordIds }, status: 'ABSENT' },
           data: { smsNotifiedAt: new Date(), informedAt: new Date(), informedChannel: 'SMS' },
         });
       }
     }
     return { batchId: batch.id, sent, failed, skipped };
+  }
+
+  private async collectTemplate(
+    template: { code: string | null; rootModel: string; phonePath: string; body: string },
+    filters: SmsFilter[],
+    recordIds?: string[],
+  ) {
+    const absence = template.code === ABSENCE_CODE;
+    const selected = (recordIds ?? []).map((id) => id.trim()).filter(Boolean).length;
+    const take = absence ? Math.min(selected || ABSENCE_SCAN, selected ? 2000 : ABSENCE_SCAN) : MESSAGE_LIMIT;
+    const result = await this.catalog.collect(template.rootModel, template.phonePath, template.body, filters, recordIds, take);
+    if (!absence) return result;
+    const grouped = await this.groupAbsence(result.items);
+    return {
+      capped: result.capped || grouped.length > MESSAGE_LIMIT,
+      items: grouped.slice(0, MESSAGE_LIMIT),
+    };
+  }
+
+  private async groupAbsence(items: Array<{ recordId: string; phone: string; text: string; problems: Array<{ path: string | null; message: string }>; skipReason?: string; recordIds?: string[] }>) {
+    const ids = items.map((item) => item.recordId).filter(Boolean);
+    const rows = ids.length
+      ? await this.prisma.attendanceRecord.findMany({
+        where: { id: { in: ids } },
+        select: { id: true, studentId: true, date: true },
+      })
+      : [];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const groups = new Map<string, typeof items[number] & { recordIds: string[] }>();
+    const order: string[] = [];
+    for (const item of items) {
+      const row = byId.get(item.recordId);
+      const key = row ? `${row.studentId}|${row.date.toISOString()}` : item.recordId || item.text;
+      const existing = groups.get(key);
+      if (!existing) {
+        groups.set(key, { ...item, recordIds: item.recordId ? [item.recordId] : [] });
+        order.push(key);
+        continue;
+      }
+      if (item.recordId) existing.recordIds.push(item.recordId);
+      if (existing.skipReason && !item.skipReason) {
+        existing.recordId = item.recordId;
+        existing.phone = item.phone;
+        existing.text = item.text;
+        existing.problems = item.problems;
+        existing.skipReason = undefined;
+      }
+    }
+    return order.map((key) => groups.get(key)!);
   }
 
   private mask(phone: string) {

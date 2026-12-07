@@ -27,12 +27,10 @@ export class ReportsService {
 
   async dashboard(user: AuthUser) {
     if (user.role === Role.TEACHER) {
-      const todayAbsences = await this.prisma.attendanceRecord.count({
-        where: {
-          status: AttendanceStatus.ABSENT,
-          date: this.todayUtc(),
-          lesson: { teacherId: user.teacherId ?? '__none__' },
-        },
+      const todayAbsences = await this.absentStudents({
+        status: AttendanceStatus.ABSENT,
+        date: this.todayUtc(),
+        lesson: { teacherId: user.teacherId ?? '__none__' },
       });
       return { students: 0, teachers: 0, classes: 0, todayAbsences };
     }
@@ -40,9 +38,7 @@ export class ReportsService {
       this.prisma.student.count(),
       this.prisma.teacher.count(),
       this.prisma.schoolClass.count(),
-      this.prisma.attendanceRecord.count({
-        where: { status: AttendanceStatus.ABSENT, date: this.todayUtc() },
-      }),
+      this.absentStudents({ status: AttendanceStatus.ABSENT, date: this.todayUtc() }),
     ]);
     return { students, teachers, classes, todayAbsences };
   }
@@ -148,7 +144,7 @@ export class ReportsService {
     });
     const mapped = rows.map((row) => ({
       id: row.id,
-      date: formatJalali(row.date),
+      date: formatJalali(row.date) ?? '',
       status: row.status,
       statusLabel: STATUS_FA[row.status],
       student: {
@@ -181,17 +177,19 @@ export class ReportsService {
           : row.informedChannel === 'SMS'
             ? 'پیامک'
             : 'اطلاع داده نشده',
+      ids: [row.id],
     }));
+    const listed = params.status === AttendanceStatus.ABSENT ? this.byStudentDay(mapped) : mapped;
     const summary = {
-      total: mapped.length,
-      present: mapped.filter((r) => r.status === 'PRESENT').length,
-      absent: mapped.filter((r) => r.status === 'ABSENT').length,
-      delay: mapped.filter((r) => r.status === 'DELAY').length,
-      rush: mapped.filter((r) => r.status === 'RUSH').length,
-      justified: mapped.filter((r) => r.justification).length,
-      informed: mapped.filter((r) => r.informed).length,
+      total: listed.length,
+      present: listed.filter((r) => r.status === 'PRESENT').length,
+      absent: listed.filter((r) => r.status === 'ABSENT').length,
+      delay: listed.filter((r) => r.status === 'DELAY').length,
+      rush: listed.filter((r) => r.status === 'RUSH').length,
+      justified: listed.filter((r) => r.justification).length,
+      informed: listed.filter((r) => r.informed).length,
     };
-    return { summary, rows: mapped };
+    return { summary, rows: listed };
   }
 
   async attendanceExcel(params: Parameters<ReportsService['attendance']>[0]) {
@@ -216,8 +214,10 @@ export class ReportsService {
       r.student.nationalCode,
       r.class.name,
       r.courseName,
-      `${r.teacher.firstName} ${r.teacher.lastName}`,
-      `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`,
+      `${r.teacher.firstName} ${r.teacher.lastName}`.trim(),
+      r.timeSlot.startTime
+        ? `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`
+        : r.timeSlot.name,
       r.statusLabel,
       r.justificationLabel,
       r.informedLabel,
@@ -248,13 +248,106 @@ export class ReportsService {
         `${r.student.firstName} ${r.student.lastName}`,
         r.class.name,
         r.courseName,
-        `${r.teacher.firstName} ${r.teacher.lastName}`,
-        `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`,
+        `${r.teacher.firstName} ${r.teacher.lastName}`.trim(),
+        r.timeSlot.startTime
+          ? `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`
+          : r.timeSlot.name,
         r.statusLabel,
         r.justificationLabel,
         r.informedLabel,
       ]),
     });
+  }
+
+  private absentStudents(where: Prisma.AttendanceRecordWhereInput) {
+    return this.prisma.attendanceRecord.groupBy({
+      by: ['studentId'],
+      where,
+    }).then((groups) => groups.length);
+  }
+
+  private byStudentDay<T extends {
+    id: string;
+    date: string;
+    student: { id: string };
+    class: { name: string };
+    courseName: string;
+    teacher: { firstName: string; lastName: string };
+    timeSlot: { name: string; startTime: string; endTime: string };
+    justification: { type: string } | null;
+    justificationLabel: string;
+    informed: { channel: string | null } | null;
+    informedLabel: string;
+    ids: string[];
+  }>(rows: T[]): T[] {
+    const groups = new Map<string, T[]>();
+    const order: string[] = [];
+    for (const row of rows) {
+      const key = `${row.student.id}|${row.date}`;
+      const list = groups.get(key);
+      if (!list) {
+        groups.set(key, [row]);
+        order.push(key);
+      } else {
+        list.push(row);
+      }
+    }
+    return order.map((key) => this.mergeStudentDay(groups.get(key)!));
+  }
+
+  private mergeStudentDay<T extends {
+    id: string;
+    date: string;
+    student: { id: string };
+    class: { name: string };
+    courseName: string;
+    teacher: { firstName: string; lastName: string };
+    timeSlot: { name: string; startTime: string; endTime: string };
+    justification: { type: string } | null;
+    justificationLabel: string;
+    informed: { channel: string | null } | null;
+    informedLabel: string;
+    ids: string[];
+  }>(rows: T[]): T {
+    const first = rows[0];
+    const courses = this.unique(rows.map((row) => row.courseName));
+    const teachers = this.unique(rows.map((row) => `${row.teacher.firstName} ${row.teacher.lastName}`.trim()));
+    const slots = this.unique(rows.map((row) => `${row.timeSlot.name} (${row.timeSlot.startTime}-${row.timeSlot.endTime})`));
+    const classes = this.unique(rows.map((row) => row.class.name));
+    const justified = rows.filter((row) => row.justification);
+    const informed = rows.filter((row) => row.informed);
+    const allInformed = informed.length === rows.length;
+    const channels = this.unique(informed.map((row) => row.informedLabel));
+    return {
+      ...first,
+      ids: rows.flatMap((row) => row.ids),
+      class: { ...first.class, name: classes.join('، ') },
+      courseName: courses.join('، '),
+      teacher: teachers.length === 1
+        ? first.teacher
+        : { ...first.teacher, firstName: teachers.join('، '), lastName: '' },
+      timeSlot: slots.length === 1
+        ? first.timeSlot
+        : { ...first.timeSlot, name: slots.join('، '), startTime: '', endTime: '' },
+      justification: justified.length === rows.length ? first.justification : null,
+      justificationLabel: justified.length === 0
+        ? 'توجیه‌نشده'
+        : justified.length === rows.length
+          ? (this.unique(justified.map((row) => row.justificationLabel)).length === 1
+            ? justified[0].justificationLabel
+            : 'توجیه‌شده')
+          : 'برخی دروس توجیه‌نشده',
+      informed: allInformed ? first.informed : null,
+      informedLabel: informed.length === 0
+        ? 'اطلاع داده نشده'
+        : allInformed
+          ? (channels.length === 1 ? channels[0] : 'اطلاع داده شده')
+          : 'برخی دروس اطلاع داده نشده',
+    };
+  }
+
+  private unique(values: string[]) {
+    return [...new Set(values.filter(Boolean))];
   }
 
   private todayUtc() {
