@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/types/auth-user';
 import * as jalaali from 'jalaali-js';
 import { formatJalali, parseJalali } from '../common/utils/jalali';
+import { classDateKey, firstStartByClassDate } from '../common/utils/first-course';
 import { createWorkbookBuffer } from '../common/utils/excel';
 import { buildPersianPdf } from '../common/utils/persian-pdf';
 
@@ -142,6 +143,7 @@ export class ReportsService {
       orderBy: [{ date: 'desc' }, { student: { lastName: 'asc' } }],
       take: 2000,
     });
+    const figures = params.status === AttendanceStatus.ABSENT ? await this.absenceFigures(where) : null;
     const mapped = rows.map((row) => ({
       id: row.id,
       date: formatJalali(row.date) ?? '',
@@ -178,17 +180,35 @@ export class ReportsService {
             ? 'پیامک'
             : 'اطلاع داده نشده',
       ids: [row.id],
+      missedFirst: figures?.firstIds.has(row.id) ?? false,
     }));
     const listed = params.status === AttendanceStatus.ABSENT ? this.byStudentDay(mapped) : mapped;
-    const summary = {
-      total: listed.length,
-      present: listed.filter((r) => r.status === 'PRESENT').length,
-      absent: listed.filter((r) => r.status === 'ABSENT').length,
-      delay: listed.filter((r) => r.status === 'DELAY').length,
-      rush: listed.filter((r) => r.status === 'RUSH').length,
-      justified: listed.filter((r) => r.justification).length,
-      informed: listed.filter((r) => r.informed).length,
-    };
+    const absentRows = mapped.filter((row) => row.status === 'ABSENT');
+    const summary = figures
+      ? {
+          total: listed.length,
+          present: 0,
+          absent: figures.absentStudents,
+          delay: 0,
+          rush: 0,
+          justified: figures.justified,
+          informed: figures.informed,
+          absentStudents: figures.absentStudents,
+          missedFirst: figures.missedFirst,
+          courseAbsences: figures.courseAbsences,
+        }
+      : {
+          total: listed.length,
+          present: listed.filter((row) => row.status === 'PRESENT').length,
+          absent: absentRows.length,
+          delay: listed.filter((row) => row.status === 'DELAY').length,
+          rush: listed.filter((row) => row.status === 'RUSH').length,
+          justified: listed.filter((row) => row.justification).length,
+          informed: listed.filter((row) => row.informed).length,
+          absentStudents: new Set(absentRows.map((row) => row.student.id)).size,
+          missedFirst: 0,
+          courseAbsences: absentRows.length,
+        };
     return { summary, rows: listed };
   }
 
@@ -204,6 +224,7 @@ export class ReportsService {
       'دبیر',
       'ساعت آموزشی',
       'وضعیت',
+      'زنگ اول',
       'توجیه',
       'اطلاع به ولی',
     ];
@@ -219,6 +240,7 @@ export class ReportsService {
         ? `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`
         : r.timeSlot.name,
       r.statusLabel,
+      r.missedFirst ? 'نیامده' : '',
       r.justificationLabel,
       r.informedLabel,
     ]);
@@ -235,14 +257,14 @@ export class ReportsService {
     const range = [params.from, params.to].filter(Boolean).join(' تا ') || 'همه تاریخ‌ها';
     const slot = params.timeSlotName ? ` | ساعت: ${params.timeSlotName}` : '';
     const absence = params.status === AttendanceStatus.ABSENT;
-    const unjustified = data.rows.filter((r) => r.status === 'ABSENT' && !r.justification).length;
-    const uninformed = data.rows.filter((r) => r.status === 'ABSENT' && !r.informed).length;
+    const unjustified = data.summary.courseAbsences - data.summary.justified;
+    const uninformed = data.summary.missedFirst - data.summary.informed;
     return buildPersianPdf({
       title: absence ? 'گزارش غیبت دانش‌آموزان' : 'گزارش حضور و غیاب دانش‌آموزان',
       subtitle: absence
-        ? `بازه: ${range}${slot} | غایب: ${data.summary.absent} | توجیه‌شده: ${data.summary.justified} | توجیه‌نشده: ${unjustified} | اطلاع داده شده: ${data.summary.informed} | اطلاع داده نشده: ${uninformed}`
+        ? `بازه: ${range}${slot} | دانش‌آموز غایب: ${data.summary.absentStudents} | زنگ اول: ${data.summary.missedFirst} | تعداد غیبت: ${data.summary.courseAbsences} | توجیه‌شده: ${data.summary.justified} | توجیه‌نشده: ${unjustified} | اطلاع زنگ اول: ${data.summary.informed} | بدون اطلاع: ${uninformed}`
         : `بازه: ${range}${slot} | کل: ${data.summary.total} | حاضر: ${data.summary.present} | غایب: ${data.summary.absent} | تأخیر: ${data.summary.delay} | تعجیل: ${data.summary.rush}`,
-      headers: ['تاریخ', 'دانش‌آموز', 'کلاس', 'درس', 'دبیر', 'ساعت', 'وضعیت', 'توجیه', 'اطلاع'],
+      headers: ['تاریخ', 'دانش‌آموز', 'کلاس', 'درس', 'دبیر', 'ساعت', 'وضعیت', 'زنگ اول', 'توجیه', 'اطلاع'],
       rows: data.rows.map((r) => [
         r.date ?? '',
         `${r.student.firstName} ${r.student.lastName}`,
@@ -253,10 +275,54 @@ export class ReportsService {
           ? `${r.timeSlot.name} (${r.timeSlot.startTime}-${r.timeSlot.endTime})`
           : r.timeSlot.name,
         r.statusLabel,
+        r.missedFirst ? 'نیامده' : '',
         r.justificationLabel,
         r.informedLabel,
       ]),
     });
+  }
+
+  private async absenceFigures(where: Prisma.AttendanceRecordWhereInput) {
+    const rows = await this.prisma.attendanceRecord.findMany({
+      where,
+      select: {
+        id: true,
+        studentId: true,
+        date: true,
+        informedAt: true,
+        justification: { select: { id: true } },
+        classCycle: { select: { classId: true } },
+        lesson: { select: { timeSlot: { select: { startTime: true } } } },
+      },
+    });
+    const first = await firstStartByClassDate(
+      this.prisma,
+      rows.map((row) => row.classCycle.classId),
+      rows.map((row) => row.date),
+    );
+    const students = new Set<string>();
+    const firstDays = new Set<string>();
+    const informedDays = new Set<string>();
+    const firstIds = new Set<string>();
+    let justified = 0;
+    for (const row of rows) {
+      students.add(row.studentId);
+      if (row.justification) justified += 1;
+      const start = first.get(classDateKey(row.classCycle.classId, row.date));
+      if (!start || row.lesson.timeSlot.startTime !== start) continue;
+      firstIds.add(row.id);
+      const day = `${row.studentId}|${row.date.toISOString()}`;
+      firstDays.add(day);
+      if (row.informedAt) informedDays.add(day);
+    }
+    return {
+      absentStudents: students.size,
+      missedFirst: firstDays.size,
+      courseAbsences: rows.length,
+      justified,
+      informed: informedDays.size,
+      firstIds,
+    };
   }
 
   private absentStudents(where: Prisma.AttendanceRecordWhereInput) {
@@ -279,6 +345,7 @@ export class ReportsService {
     informed: { channel: string | null } | null;
     informedLabel: string;
     ids: string[];
+    missedFirst: boolean;
   }>(rows: T[]): T[] {
     const groups = new Map<string, T[]>();
     const order: string[] = [];
@@ -308,6 +375,7 @@ export class ReportsService {
     informed: { channel: string | null } | null;
     informedLabel: string;
     ids: string[];
+    missedFirst: boolean;
   }>(rows: T[]): T {
     const first = rows[0];
     const courses = this.unique(rows.map((row) => row.courseName));
@@ -338,6 +406,7 @@ export class ReportsService {
             : 'توجیه‌شده')
           : 'برخی دروس توجیه‌نشده',
       informed: allInformed ? first.informed : null,
+      missedFirst: rows.some((row) => row.missedFirst),
       informedLabel: informed.length === 0
         ? 'اطلاع داده نشده'
         : allInformed
