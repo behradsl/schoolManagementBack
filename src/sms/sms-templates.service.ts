@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { SmsCatalogService, SmsFilter } from './sms-catalog.service';
 import { SmsService } from './sms.service';
 import { SaveSmsTemplateDto } from './dto/sms.dto';
+import { classDateKey, firstStartByClassDate } from '../common/utils/first-course';
 
 const ABSENCE_CODE = 'absence';
 const MESSAGE_LIMIT = 200;
@@ -221,9 +222,25 @@ export class SmsTemplatesService implements OnModuleInit {
     const rows = ids.length
       ? await this.prisma.attendanceRecord.findMany({
         where: { id: { in: ids } },
-        select: { id: true, studentId: true, date: true },
+        select: {
+          id: true,
+          studentId: true,
+          date: true,
+          status: true,
+          classCycle: { select: { classId: true } },
+          lesson: { select: { timeSlot: { select: { startTime: true } } } },
+        },
       })
       : [];
+    const first = await firstStartByClassDate(
+      this.prisma,
+      rows.map((row) => row.classCycle.classId),
+      rows.map((row) => row.date),
+    );
+    const firstIds = new Set(rows.filter((row) => {
+      const start = first.get(classDateKey(row.classCycle.classId, row.date));
+      return row.status === 'ABSENT' && start === row.lesson.timeSlot.startTime;
+    }).map((row) => row.id));
     const byId = new Map(rows.map((row) => [row.id, row]));
     const groups = new Map<string, typeof items[number] & { recordIds: string[] }>();
     const order: string[] = [];
@@ -245,7 +262,9 @@ export class SmsTemplatesService implements OnModuleInit {
         existing.skipReason = undefined;
       }
     }
-    return order.map((key) => groups.get(key)!);
+    return order
+      .filter((key) => groups.get(key)!.recordIds.some((id) => firstIds.has(id)))
+      .map((key) => groups.get(key)!);
   }
 
   private mask(phone: string) {
